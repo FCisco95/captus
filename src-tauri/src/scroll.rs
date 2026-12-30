@@ -15,7 +15,7 @@ use tauri::AppHandle;
 const MAX_HEIGHT: usize = 30_000;
 const MAX_TIME: Duration = Duration::from_secs(120);
 /// Wheel steps that move nothing before the end of the page is assumed.
-const END_AFTER: u32 = 3;
+const END_AFTER: u32 = 2;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -55,19 +55,32 @@ pub fn start(app: &AppHandle, rect: Rect) -> anyhow::Result<()> {
 fn run(rect: Rect) -> anyhow::Result<RgbaImage> {
     anyhow::ensure!(rect.width >= 80 && rect.height >= 120, "the area is too small to scroll");
     native::point_at(rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2)?;
-    std::thread::sleep(Duration::from_millis(200));
-    let mut stitcher = Stitcher::new(settle(rect)?);
+    std::thread::sleep(Duration::from_millis(150));
+    let (first, _) = settle(rect)?;
+    let mut stitcher = Stitcher::new(first);
     let started = Instant::now();
     let (mut notches, mut idle, mut lost) = (1i32, 0u32, 0u32);
     while !STOP.load(Ordering::SeqCst) && stitcher.height() < MAX_HEIGHT && started.elapsed() < MAX_TIME {
         native::wheel_down(notches)?;
-        let frame = settle(rect)?;
-        match stitcher.push(frame) {
+        let Some((mut frame, mut marks)) = after_wheel(rect, &stitcher.marks)? else {
+            idle += 1;
+            if idle >= END_AFTER {
+                break;
+            }
+            continue;
+        };
+        if !stitcher.joins(&marks) {
+            // Often the page was still loading or moving. Look once more before giving up on it.
+            std::thread::sleep(Duration::from_millis(350));
+            (frame, marks) = settle(rect)?;
+        }
+        match stitcher.push_marked(frame, marks) {
             Step::Moved(rows) => {
                 (idle, lost) = (0, 0);
-                // Aim for a third of the moving part per step: fast, with plenty left to match on.
+                // Aim for a bit over half of the moving part per step: fast, and enough left
+                // in both pictures to see how they join.
                 let per_notch = (rows as f32 / notches as f32).max(1.0);
-                notches = ((stitcher.moving_rows() as f32 / 3.0 / per_notch) as i32).clamp(1, 8);
+                notches = ((stitcher.moving_rows() as f32 * 0.55 / per_notch) as i32).clamp(1, 20);
             }
             Step::Same => {
                 idle += 1;
@@ -75,8 +88,8 @@ fn run(rect: Rect) -> anyhow::Result<RgbaImage> {
                     break;
                 }
             }
-            // Moved too far to see how the two pictures join. Go on from here in small steps;
-            // a second miss in a row means the page is not one that can be followed.
+            // Moved too far to see how the two pictures join. The picture goes on after a marked
+            // seam, in small steps; a second miss in a row means the page cannot be followed.
             Step::Lost => {
                 lost += 1;
                 notches = 1;
@@ -89,12 +102,14 @@ fn run(rect: Rect) -> anyhow::Result<RgbaImage> {
     Ok(stitcher.finish())
 }
 
-/// Wait until the picture stops changing (smooth scrolling, a slow remote screen), then return it.
-fn settle(rect: Rect) -> anyhow::Result<RgbaImage> {
+const POLL: Duration = Duration::from_millis(40);
+
+/// The picture once it has stopped changing (smooth scrolling, a slow remote screen).
+fn settle(rect: Rect) -> anyhow::Result<(RgbaImage, Vec<Mark>)> {
     let mut last = capture::grab_rect(rect)?;
     let mut marks = signature(&last);
-    for _ in 0..12 {
-        std::thread::sleep(Duration::from_millis(90));
+    for _ in 0..30 {
+        std::thread::sleep(POLL);
         let next = capture::grab_rect(rect)?;
         let next_marks = signature(&next);
         let still = same_rows(&marks, &next_marks) == marks.len();
@@ -103,7 +118,20 @@ fn settle(rect: Rect) -> anyhow::Result<RgbaImage> {
             break;
         }
     }
-    Ok(last)
+    Ok((last, marks))
+}
+
+/// After a turn of the wheel: wait for the picture to start moving, then for it to stop.
+/// None when nothing moved, which is how the end of the page looks.
+fn after_wheel(rect: Rect, before: &[Mark]) -> anyhow::Result<Option<(RgbaImage, Vec<Mark>)>> {
+    for _ in 0..12 {
+        std::thread::sleep(POLL);
+        let marks = signature(&capture::grab_rect(rect)?);
+        if same_rows(before, &marks) * 100 < before.len() * 99 {
+            return settle(rect).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 // ---- cutting a tall picture into readable pieces
@@ -140,6 +168,8 @@ type Mark = [u8; SLICES];
 const ALIKE: u32 = 3;
 /// Share of the rows with something in them that must line up for two frames to be joined.
 const MATCH: f32 = 0.9;
+/// Height of the coloured line drawn where two frames could not be joined.
+const SEAM: usize = 6;
 
 fn signature(image: &RgbaImage) -> Vec<Mark> {
     let width = image.width() as usize;
@@ -212,30 +242,53 @@ impl Stitcher {
         self.bands.map_or(self.height, |(top, bottom)| self.height - top - bottom)
     }
 
-    fn push(&mut self, frame: RgbaImage) -> Step {
-        let marks = signature(&frame);
-        if same_rows(&self.marks, &marks) * 100 >= self.height * 99 {
-            return Step::Same;
-        }
-        let (top, bottom) = self.bands.unwrap_or_else(|| {
-            let top = self.marks.iter().zip(&marks).take_while(|(a, b)| alike(a, b)).count();
+    /// The pinned rows at the top and bottom, as known or as these two frames show them.
+    fn bands_with(&self, marks: &[Mark]) -> (usize, usize) {
+        self.bands.unwrap_or_else(|| {
+            let top = self.marks.iter().zip(marks).take_while(|(a, b)| alike(a, b)).count();
             let bottom = self.marks.iter().rev().zip(marks.iter().rev()).take_while(|(a, b)| alike(a, b)).count();
             // Always leave a part that moves.
             if top + bottom + 80 > self.height { (0, 0) } else { (top, bottom) }
-        });
-        let Some(shift) = shift(&self.marks[top..self.height - bottom], &marks[top..self.height - bottom]) else {
-            // Start again from this frame, so the next one has something to join to.
-            if self.bands.is_some() {
-                self.append(&frame, top, self.height - bottom);
-            }
-            (self.last, self.marks) = (frame, marks);
-            return if self.bands.is_some() { Step::Lost } else { Step::Same };
-        };
+        })
+    }
+
+    fn unchanged(&self, marks: &[Mark]) -> bool {
+        same_rows(&self.marks, marks) * 100 >= self.height * 99
+    }
+
+    /// Whether a frame with these marks is the last one, moved up, or the last one unchanged.
+    fn joins(&self, marks: &[Mark]) -> bool {
+        let (top, bottom) = self.bands_with(marks);
+        self.unchanged(marks) || shift(&self.marks[top..self.height - bottom], &marks[top..self.height - bottom]).is_some()
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, frame: RgbaImage) -> Step {
+        let marks = signature(&frame);
+        self.push_marked(frame, marks)
+    }
+
+    fn push_marked(&mut self, frame: RgbaImage, marks: Vec<Mark>) -> Step {
+        if self.unchanged(&marks) {
+            return Step::Same;
+        }
+        let (top, bottom) = self.bands_with(&marks);
+        let stride = self.width * 4;
         if self.bands.is_none() {
             self.bands = Some((top, bottom));
-            let stride = self.width * 4;
             self.rows = self.last.as_raw()[..(self.height - bottom) * stride].to_vec();
         }
+        let Some(shift) = shift(&self.marks[top..self.height - bottom], &marks[top..self.height - bottom]) else {
+            // Go on from this frame after a seam anyone can see: rows may be missing here.
+            for _ in 0..SEAM {
+                for _ in 0..self.width {
+                    self.rows.extend_from_slice(&[255, 0, 128, 255]);
+                }
+            }
+            self.append(&frame, top, self.height - bottom);
+            (self.last, self.marks) = (frame, marks);
+            return Step::Lost;
+        };
         self.append(&frame, self.height - bottom - shift, self.height - bottom);
         (self.last, self.marks) = (frame, marks);
         Step::Moved(shift)
