@@ -5,7 +5,7 @@ import { configGet, configSet } from "../shared/api";
 import { isMac, label, record } from "./keys";
 import "./style.css";
 
-type ShortcutName = "region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text";
+type ShortcutName = "region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll";
 type MouseName = `mouse_${ShortcutName}`;
 const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
 const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
@@ -259,6 +259,7 @@ document.getElementById("app")!.append(
     shortcutRow("region", "Capture region"),
     shortcutRow("fullscreen", "Capture full screen"),
     shortcutRow("text", "Capture text"),
+    shortcutRow("scroll", "Scrolling capture"),
     shortcutRow("record", "Record or stop"),
     shortcutRow("paste_queue", "Paste queue"),
     shortcutRow("clear_queue", "Clear queue"),

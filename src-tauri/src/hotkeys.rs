@@ -16,6 +16,7 @@ pub(crate) enum Action {
     Fullscreen,
     Text,
     Record,
+    Scroll,
     PasteQueue,
     ClearQueue,
 }
@@ -27,6 +28,7 @@ impl Action {
             Self::Fullscreen => crate::overlay::fullscreen(app),
             Self::Text => crate::overlay::begin(app, Purpose::Text),
             Self::Record => crate::recording::toggle(app),
+            Self::Scroll => crate::overlay::begin(app, Purpose::Scroll),
             Self::PasteQueue => crate::queue::paste_all(app),
             Self::ClearQueue => {
                 crate::queue::clear(app);
@@ -40,7 +42,7 @@ impl Action {
 /// menu events must return at once, and these calls can take a while. Asking again while the same
 /// action is still running does nothing.
 pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
-    static BUSY: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+    static BUSY: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
     struct Free(&'static AtomicBool);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -97,11 +99,12 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 /// 0 nothing, otherwise an index into `ACTIONS` plus one.
 static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 
-const ACTIONS: [Action; 6] = [
+const ACTIONS: [Action; 7] = [
     Action::Region,
     Action::Fullscreen,
     Action::Text,
     Action::Record,
+    Action::Scroll,
     Action::PasteQueue,
     Action::ClearQueue,
 ];
@@ -138,6 +141,7 @@ fn plan(keys: &Hotkeys) -> Vec<Planned> {
         ("paste_queue", Action::PasteQueue, &keys.paste_queue),
         ("clear_queue", Action::ClearQueue, &keys.clear_queue),
         ("record", Action::Record, &keys.record),
+        ("scroll", Action::Scroll, &keys.scroll),
         ("text", Action::Text, &keys.text),
     ]
     .into_iter()
@@ -198,6 +202,7 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         ("mouse_fullscreen", Action::Fullscreen, &keys.mouse_fullscreen),
         ("mouse_text", Action::Text, &keys.mouse_text),
         ("mouse_record", Action::Record, &keys.mouse_record),
+        ("mouse_scroll", Action::Scroll, &keys.mouse_scroll),
         ("mouse_paste_queue", Action::PasteQueue, &keys.mouse_paste_queue),
         ("mouse_clear_queue", Action::ClearQueue, &keys.mouse_clear_queue),
     ];
@@ -382,6 +387,11 @@ mod input {
         let message = wparam.0 as u32;
         if code == HC_ACTION as i32 && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
             let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            // Esc ends a scrolling capture, and stays with Captus instead of reaching the page.
+            if key.vkCode == 0x1B && crate::scroll::is_running() {
+                crate::scroll::stop();
+                return LRESULT(1);
+            }
             // 0x10 marks a key another program sent, such as Captus's own "Paste queue".
             if key.flags.0 & 0x10 == 0 {
                 let down = |vk: i32| GetAsyncKeyState(vk) < 0;
@@ -465,7 +475,7 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_all_parse_and_differ() {
-        assert_eq!(states(&Hotkeys::default()), vec![None; 6]);
+        assert_eq!(states(&Hotkeys::default()), vec![None; 7]);
     }
 
     #[test]
@@ -478,7 +488,7 @@ mod tests {
         };
         assert_eq!(
             states(&keys),
-            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None]
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None]
         );
     }
 

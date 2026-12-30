@@ -31,6 +31,8 @@ pub enum Purpose {
     Text,
     /// Start recording that rectangle (calls `recording::start`).
     Record,
+    /// Scroll that rectangle down and join what passes into one tall picture.
+    Scroll,
 }
 
 /// One use of the overlay, from the frozen screens to confirm or cancel.
@@ -250,6 +252,10 @@ fn act(app: &AppHandle, purpose: Purpose, image: RgbaImage, rect: Rect, origin: 
             // Give the system a few frames to take the overlay off the screen.
             std::thread::sleep(Duration::from_millis(60));
             crate::recording::start(app, rect)
+        }
+        Purpose::Scroll => {
+            std::thread::sleep(Duration::from_millis(60));
+            crate::scroll::start(app, rect)
         }
     }
 }

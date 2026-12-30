@@ -27,12 +27,14 @@ pub struct Hotkeys {
     pub paste_queue: String,
     pub clear_queue: String,
     pub record: String,
+    pub scroll: String,
     pub text: String,
     pub mouse_region: String,
     pub mouse_paste_queue: String,
     pub mouse_fullscreen: String,
     pub mouse_clear_queue: String,
     pub mouse_record: String,
+    pub mouse_scroll: String,
     pub mouse_text: String,
 }
 
@@ -44,12 +46,14 @@ impl Default for Hotkeys {
             paste_queue: "Ctrl+Alt+V".into(),
             clear_queue: "Ctrl+Alt+X".into(),
             record: "Ctrl+Alt+R".into(),
+            scroll: "Ctrl+Alt+S".into(),
             text: "Ctrl+Alt+T".into(),
             mouse_region: "X2".into(),
             mouse_paste_queue: String::new(),
             mouse_fullscreen: String::new(),
             mouse_clear_queue: String::new(),
             mouse_record: String::new(),
+            mouse_scroll: String::new(),
             mouse_text: String::new(),
         }
     }
@@ -181,6 +185,7 @@ impl Config {
             &mut keys.mouse_fullscreen,
             &mut keys.mouse_clear_queue,
             &mut keys.mouse_record,
+            &mut keys.mouse_scroll,
             &mut keys.mouse_text,
         ] {
             if !matches!(button.as_str(), "X1" | "X2") || used.contains(button) {

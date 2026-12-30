@@ -21,6 +21,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let fullscreen = item("fullscreen", "Capture full screen")?;
     let text = item("text", "Capture text")?;
     let record = item("record", "Record or stop")?;
+    let scroll = item("scroll", "Scrolling capture")?;
     let paste = item("paste", "Paste queue")?;
     let clear = item("clear", "Clear queue")?;
     let settings = item("settings", "Settings")?;
@@ -31,8 +32,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let now = crate::config::get(app).paste;
     let auto = CheckMenuItem::with_id(app, "auto", "Queue on normal paste", true, now.auto_queue, None::<&str>)?;
     let pill = CheckMenuItem::with_id(app, "pill", "Show the queue", true, now.pill != PillView::Hidden, None::<&str>)?;
-    let items: [&dyn IsMenuItem<tauri::Wry>; 13] = [
-        &region, &fullscreen, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
+    let items: [&dyn IsMenuItem<tauri::Wry>; 14] = [
+        &region, &fullscreen, &scroll, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
         &quit_item,
     ];
     let menu = Menu::with_items(app, &items)?;
@@ -94,6 +95,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "fullscreen" => capture(Action::Fullscreen),
         "text" => capture(Action::Text),
         "record" => capture(Action::Record),
+        "scroll" => capture(Action::Scroll),
         // Opening the menu took the keyboard away from the app the shots are meant for.
         "paste" => hotkeys::run(app, Action::PasteQueue, || {
             std::thread::sleep(Duration::from_millis(100));

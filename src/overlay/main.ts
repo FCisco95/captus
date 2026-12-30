@@ -26,7 +26,7 @@ interface Open {
   desktop: Rect;
   picks: Rect[];
   cursor: [number, number];
-  purpose: "shot" | "text" | "record";
+  purpose: "shot" | "text" | "record" | "scroll";
   magnifier: boolean;
 }
 
@@ -186,7 +186,7 @@ function draw() {
 
   size.hidden = !here || !leading;
   if (!size.hidden) {
-    const verb = { shot: "", text: "Copy text  ", record: "Record  " }[open!.purpose];
+    const verb = { shot: "", text: "Copy text  ", record: "Record  ", scroll: "Scroll  " }[open!.purpose];
     size.textContent = `${verb}${rect!.width} × ${rect!.height}`;
     // Above the selection, or inside it when there is no room.
     const gap = 8;

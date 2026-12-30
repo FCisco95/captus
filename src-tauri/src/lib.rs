@@ -10,6 +10,7 @@ pub mod ocr;
 pub mod overlay;
 pub mod queue;
 pub mod recording;
+pub mod scroll;
 pub mod tray;
 
 use tauri::Manager;
