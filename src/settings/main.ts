@@ -6,7 +6,9 @@ import { isMac, label, record } from "./keys";
 import "./style.css";
 
 type ShortcutName = "region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text";
-type MouseName = "mouse_region" | "mouse_paste_queue";
+type MouseName = `mouse_${ShortcutName}`;
+const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
+const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
 
 interface Config {
   hotkeys: Record<ShortcutName | MouseName, string>;
@@ -42,7 +44,9 @@ const read = async () => (await configGet()) as unknown as Config;
 const painters: ((config: Config) => void)[] = [];
 const statusCells = new Map<string, HTMLElement>();
 const keyButtons = new Map<ShortcutName, HTMLButtonElement>();
+const mouseButtons = new Map<ShortcutName, HTMLButtonElement>();
 let recording: ShortcutName | null = null;
+let recordingHint = 0;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -92,13 +96,17 @@ function save(change: (config: Config) => void): Promise<void> {
 }
 
 // ---- recording a shortcut ----
+// Click either field of a row, then press keys or a mouse side button. Whatever arrives is
+// stored: keys in the keys field, a side button in the mouse field.
 
-async function stopRecording(accelerator?: string) {
+async function stopRecording(change?: (config: Config) => void) {
   const name = recording;
   if (!name) return;
   recording = null;
+  clearTimeout(recordingHint);
   keyButtons.get(name)!.classList.remove("recording");
-  if (accelerator !== undefined) await save((c) => (c.hotkeys[name] = accelerator));
+  mouseButtons.get(name)!.classList.remove("recording");
+  if (change) await save(change);
   // Saving registers everything again; this covers a cancel or a failed save.
   await invoke("hotkeys_resume");
   await refresh();
@@ -106,72 +114,95 @@ async function stopRecording(accelerator?: string) {
 
 async function startRecording(name: ShortcutName) {
   await stopRecording();
-  // Without this the current shortcuts would swallow the keys before the window sees them.
+  // Without this the current shortcuts and the side-button hook would swallow the input
+  // before the window sees it.
   await invoke("hotkeys_pause");
   recording = name;
-  const button = keyButtons.get(name)!;
-  button.textContent = "Press the keys (Esc cancels)";
-  button.classList.add("recording");
-  button.blur();
+  const keys = keyButtons.get(name)!;
+  keys.textContent = "Press keys or mouse";
+  keys.classList.add("recording");
+  mouseButtons.get(name)!.classList.add("recording");
+  keys.blur();
+  mouseButtons.get(name)!.blur();
+  clearTimeout(recordingHint);
+  recordingHint = window.setTimeout(() => {
+    if (recording === name) {
+      say("Nothing arrived yet. If you pressed a mouse button, your mouse software may be keeping it for itself.", true);
+    }
+  }, 6000);
 }
 
 function onKey(event: KeyboardEvent) {
-  if (!recording) return;
+  const name = recording;
+  if (!name) return;
   event.preventDefault();
   // Windows reports Print Screen on release only.
   if (event.type === "keyup" && event.code !== "PrintScreen") return;
   const bare = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
   if (bare && event.key === "Escape") return void stopRecording();
-  if (bare && (event.key === "Backspace" || event.key === "Delete")) return void stopRecording("");
   const result = record(event);
   if (!result) return;
   if ("problem" in result) return say(result.problem, true);
-  void stopRecording(result.accelerator);
+  void stopRecording((c) => (c.hotkeys[name] = result.accelerator));
 }
+
+/** Browser button 3 is the back side button (mouse 4), 4 the forward one (mouse 5). */
+const sideButton = (event: MouseEvent) => (event.button === 3 ? "X1" : event.button === 4 ? "X2" : "");
+
+function onMouseDown(event: MouseEvent) {
+  const button = sideButton(event);
+  if (button) event.preventDefault();
+  const name = recording;
+  if (!name) return;
+  if (button) {
+    return void stopRecording((c) => {
+      // One button does one thing: taking it here frees it everywhere else.
+      for (const other of keyButtons.keys()) {
+        if (c.hotkeys[mouseOf(other)] === button) c.hotkeys[mouseOf(other)] = "";
+      }
+      c.hotkeys[mouseOf(name)] = button;
+    });
+  }
+  if (event.target !== keyButtons.get(name) && event.target !== mouseButtons.get(name)) void stopRecording();
+}
+
+// A side button must never make the settings page go back or forward.
+const noNavigation = (event: MouseEvent) => {
+  if (sideButton(event)) event.preventDefault();
+};
 
 window.addEventListener("keydown", onKey, true);
 window.addEventListener("keyup", onKey, true);
 window.addEventListener("blur", () => void stopRecording());
-window.addEventListener("mousedown", (event) => {
-  if (recording && event.target !== keyButtons.get(recording)) void stopRecording();
-});
+window.addEventListener("mousedown", onMouseDown, true);
+window.addEventListener("mouseup", noNavigation, true);
+window.addEventListener("auxclick", noNavigation, true);
 
 // ---- controls ----
 
 function shortcutRow(name: ShortcutName, title: string) {
-  const button = el("button", { className: "keys", type: "button" });
-  button.addEventListener("click", () => void startRecording(name));
+  const keys = el("button", { className: "keys", type: "button", title: "Click, then press keys or a mouse button" });
+  const mouse = el("button", { className: "keys mouse", type: "button", title: "Click, then press a mouse side button" });
+  keys.addEventListener("click", () => void startRecording(name));
+  mouse.addEventListener("click", () => void startRecording(name));
   const off = el("button", { className: "off", type: "button", title: "Turn off", ariaLabel: `Turn off ${title}` }, "✕");
-  off.addEventListener("click", () => void save((c) => (c.hotkeys[name] = "")));
+  off.addEventListener("click", () =>
+    void save((c) => {
+      c.hotkeys[name] = "";
+      c.hotkeys[mouseOf(name)] = "";
+    }),
+  );
   const state = el("span", { className: "state" });
-  keyButtons.set(name, button);
+  keyButtons.set(name, keys);
+  mouseButtons.set(name, mouse);
   statusCells.set(name, state);
   painters.push((c) => {
-    if (recording !== name) button.textContent = label(c.hotkeys[name]);
+    if (recording !== name) keys.textContent = label(c.hotkeys[name]);
+    const button = c.hotkeys[mouseOf(name)];
+    mouse.textContent = MOUSE_LABELS[button] ?? "+ Mouse";
+    mouse.classList.toggle("empty", !button);
   });
-  return el("div", { className: "row shortcut" }, el("span", {}, title), button, off, state);
-}
-
-function mouseRow(name: MouseName, other: MouseName, title: string) {
-  const select = el(
-    "select",
-    { ariaLabel: title },
-    el("option", { value: "" }, "Off"),
-    el("option", { value: "X1" }, "Mouse 4 (back)"),
-    el("option", { value: "X2" }, "Mouse 5 (forward)"),
-  );
-  select.addEventListener("change", () => {
-    const value = select.value;
-    // One button does one thing: taking it here frees it there.
-    void save((c) => {
-      c.hotkeys[name] = value;
-      if (value && c.hotkeys[other] === value) c.hotkeys[other] = "";
-    });
-  });
-  const state = el("span", { className: "state" });
-  statusCells.set(name, state);
-  painters.push((c) => (select.value = c.hotkeys[name]));
-  return el("div", { className: "row shortcut" }, el("span", {}, title), select, el("span"), state);
+  return el("div", { className: "row shortcut" }, el("span", {}, title), keys, mouse, off, state);
 }
 
 function checkbox(title: string, get: (c: Config) => boolean, set: (c: Config, on: boolean) => void, hint = "") {
@@ -229,13 +260,10 @@ document.getElementById("app")!.append(
     shortcutRow("record", "Record or stop"),
     shortcutRow("paste_queue", "Paste queue"),
     shortcutRow("clear_queue", "Clear queue"),
-    el("h3", {}, "Mouse side buttons"),
-    mouseRow("mouse_region", "mouse_paste_queue", "Capture region"),
-    mouseRow("mouse_paste_queue", "mouse_region", "Paste queue"),
     el(
       "p",
       { className: "note" },
-      "If your mouse software turns a side button into a keystroke, record that keystroke above instead." +
+      "Click a field and press what you want: keys, or a mouse side button. If your mouse software turns a button into a keystroke, that keystroke is recorded instead." +
         (isMac()
           ? ""
           : " To use Print Screen, first turn off “Use the Print screen key to open screen capture” in Windows keyboard settings."),

@@ -30,6 +30,10 @@ pub struct Hotkeys {
     pub text: String,
     pub mouse_region: String,
     pub mouse_paste_queue: String,
+    pub mouse_fullscreen: String,
+    pub mouse_clear_queue: String,
+    pub mouse_record: String,
+    pub mouse_text: String,
 }
 
 impl Default for Hotkeys {
@@ -43,6 +47,10 @@ impl Default for Hotkeys {
             text: "Ctrl+Alt+T".into(),
             mouse_region: "X2".into(),
             mouse_paste_queue: String::new(),
+            mouse_fullscreen: String::new(),
+            mouse_clear_queue: String::new(),
+            mouse_record: String::new(),
+            mouse_text: String::new(),
         }
     }
 }
@@ -141,13 +149,21 @@ impl Config {
     /// Bring hand-edited or out-of-range values back to something every module can use.
     fn sanitized(mut self) -> Self {
         let keys = &mut self.hotkeys;
-        for button in [&mut keys.mouse_region, &mut keys.mouse_paste_queue] {
-            if !matches!(button.as_str(), "" | "X1" | "X2") {
+        // One button does one thing: the first action that names a button keeps it.
+        let mut used: Vec<String> = Vec::new();
+        for button in [
+            &mut keys.mouse_region,
+            &mut keys.mouse_paste_queue,
+            &mut keys.mouse_fullscreen,
+            &mut keys.mouse_clear_queue,
+            &mut keys.mouse_record,
+            &mut keys.mouse_text,
+        ] {
+            if !matches!(button.as_str(), "X1" | "X2") || used.contains(button) {
                 button.clear();
+            } else {
+                used.push(button.clone());
             }
-        }
-        if keys.mouse_paste_queue == keys.mouse_region {
-            keys.mouse_paste_queue.clear();
         }
         self.paste.sequence_delay_ms = self.paste.sequence_delay_ms.min(5_000);
         self.recording.fps = self.recording.fps.clamp(1, 60);

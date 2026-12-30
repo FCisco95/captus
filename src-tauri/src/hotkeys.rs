@@ -93,9 +93,23 @@ pub struct Status {
 static STATUS: Mutex<Vec<Status>> = Mutex::new(Vec::new());
 /// True while the settings window is recording a new shortcut.
 static PAUSED: AtomicBool = AtomicBool::new(false);
-/// The side button mapped to each mouse action: 0 none, 1 X1 (mouse 4), 2 X2 (mouse 5).
-static MOUSE_REGION: AtomicU8 = AtomicU8::new(0);
-static MOUSE_PASTE: AtomicU8 = AtomicU8::new(0);
+/// What each side button does, by button number (1 = X1, mouse 4; 2 = X2, mouse 5):
+/// 0 nothing, otherwise an index into `ACTIONS` plus one.
+static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
+
+const ACTIONS: [Action; 6] = [
+    Action::Region,
+    Action::Fullscreen,
+    Action::Text,
+    Action::Record,
+    Action::PasteQueue,
+    Action::ClearQueue,
+];
+
+fn mouse_action(button: u8) -> Option<Action> {
+    let code = MOUSE.get(button as usize)?.load(Ordering::SeqCst);
+    ACTIONS.get((code as usize).checked_sub(1)?).copied()
+}
 
 pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     apply(app, &crate::config::get(app));
@@ -178,20 +192,34 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         status.push(Status { name, state });
     }
 
-    // `config` never maps one button to both.
-    let region = button(&keys.mouse_region);
-    let paste = button(&keys.mouse_paste_queue);
-    MOUSE_REGION.store(region, Ordering::SeqCst);
-    MOUSE_PASTE.store(paste, Ordering::SeqCst);
+    // `config` never gives one button to two actions.
+    let mouse = [
+        ("mouse_region", Action::Region, &keys.mouse_region),
+        ("mouse_fullscreen", Action::Fullscreen, &keys.mouse_fullscreen),
+        ("mouse_text", Action::Text, &keys.mouse_text),
+        ("mouse_record", Action::Record, &keys.mouse_record),
+        ("mouse_paste_queue", Action::PasteQueue, &keys.mouse_paste_queue),
+        ("mouse_clear_queue", Action::ClearQueue, &keys.mouse_clear_queue),
+    ];
+    let mut map = [0u8; 3];
+    for (_, action, value) in &mouse {
+        let code = ACTIONS.iter().position(|a| a == action).map_or(0, |i| i as u8 + 1);
+        if map[button(value) as usize] == 0 {
+            map[button(value) as usize] = code;
+        }
+    }
+    MOUSE[1].store(map[1], Ordering::SeqCst);
+    MOUSE[2].store(map[2], Ordering::SeqCst);
     let hooked = input::start(app);
-    let mouse_state = |button: u8| match button {
-        0 => State::Off,
-        _ if !cfg!(windows) => State::Unsupported,
-        _ if hooked => State::Active,
-        _ => State::Failed,
-    };
-    status.push(Status { name: "mouse_region", state: mouse_state(region) });
-    status.push(Status { name: "mouse_paste_queue", state: mouse_state(paste) });
+    for (name, _, value) in mouse {
+        let state = match button(value) {
+            0 => State::Off,
+            _ if !cfg!(windows) => State::Unsupported,
+            _ if hooked => State::Active,
+            _ => State::Failed,
+        };
+        status.push(Status { name, state });
+    }
 
     *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status;
 }
@@ -208,20 +236,14 @@ fn button(value: &str) -> u8 {
 /// and maybe run something. `kept` remembers the presses we swallowed, so their release is
 /// swallowed too, even if the settings changed in between.
 #[cfg(any(windows, test))]
-fn side_button(button: u8, down: bool, region: u8, paste: u8, kept: &mut u8) -> (bool, Option<Action>) {
+fn side_button(button: u8, down: bool, mapped: Option<Action>, kept: &mut u8) -> (bool, Option<Action>) {
     let bit = 1u8 << button;
     if !down {
         let swallow = *kept & bit != 0;
         *kept &= !bit;
         return (swallow, None);
     }
-    let action = if button == region {
-        Some(Action::Region)
-    } else if button == paste {
-        Some(Action::PasteQueue)
-    } else {
-        None
-    };
+    let action = mapped;
     if action.is_some() {
         *kept |= bit;
     } else {
@@ -259,7 +281,7 @@ mod input {
     //! One thread with a message loop for the two Windows hooks: the low-level mouse hook (side
     //! buttons) and a note of which app has the keyboard (for "Paste queue" in the tray menu).
 
-    use super::{run, side_button, Action, MOUSE_PASTE, MOUSE_REGION};
+    use super::{mouse_action, run, side_button, Action, PAUSED};
     use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
     use std::sync::mpsc::{channel, Sender};
     use std::sync::OnceLock;
@@ -325,13 +347,9 @@ mod input {
             let button = (data >> 16) as u16; // XBUTTON1 = 1, XBUTTON2 = 2
             if button == 1 || button == 2 {
                 let mut kept = KEPT.load(Ordering::SeqCst);
-                let (swallow, action) = side_button(
-                    button as u8,
-                    message == WM_XBUTTONDOWN,
-                    MOUSE_REGION.load(Ordering::SeqCst),
-                    MOUSE_PASTE.load(Ordering::SeqCst),
-                    &mut kept,
-                );
+                // While the settings window records a shortcut, the button must reach it.
+                let mapped = if PAUSED.load(Ordering::SeqCst) { None } else { mouse_action(button as u8) };
+                let (swallow, action) = side_button(button as u8, message == WM_XBUTTONDOWN, mapped, &mut kept);
                 KEPT.store(kept, Ordering::SeqCst);
                 if let (Some(action), Some(send)) = (action, PRESSED.get()) {
                     let _ = send.send(action);
@@ -443,18 +461,18 @@ mod tests {
     #[test]
     fn a_mapped_side_button_is_swallowed_down_and_up() {
         let mut kept = 0;
-        assert_eq!(side_button(2, true, 2, 0, &mut kept), (true, Some(Action::Region)));
+        assert_eq!(side_button(2, true, Some(Action::Region), &mut kept), (true, Some(Action::Region)));
         // The mapping is removed while the button is held: the release is still ours.
-        assert_eq!(side_button(2, false, 0, 0, &mut kept), (true, None));
+        assert_eq!(side_button(2, false, None, &mut kept), (true, None));
         assert_eq!(kept, 0);
     }
 
     #[test]
     fn an_unmapped_side_button_passes_through() {
         let mut kept = 0;
-        assert_eq!(side_button(1, true, 2, 0, &mut kept), (false, None));
+        assert_eq!(side_button(1, true, None, &mut kept), (false, None));
         // Mapped between down and up: the app saw the down, so it gets the up.
-        assert_eq!(side_button(1, false, 1, 0, &mut kept), (false, None));
-        assert_eq!(side_button(1, true, 2, 1, &mut kept), (true, Some(Action::PasteQueue)));
+        assert_eq!(side_button(1, false, Some(Action::PasteQueue), &mut kept), (false, None));
+        assert_eq!(side_button(1, true, Some(Action::PasteQueue), &mut kept), (true, Some(Action::PasteQueue)));
     }
 }

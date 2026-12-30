@@ -64,7 +64,7 @@ h3 {
 }
 
 .shortcut {
-  grid-template-columns: 1fr 200px 28px 150px;
+  grid-template-columns: 1fr 190px 92px 28px 130px;
 }
 
 .field {
@@ -112,6 +112,11 @@ input:disabled {
   border-color: var(--accent);
   color: var(--accent);
   font-size: 12px;
+}
+
+.keys.mouse.empty {
+  color: var(--quiet);
+  border-style: dashed;
 }
 
 .off {
@@ -183,7 +188,7 @@ small,
 
 @media (max-width: 600px) {
   .shortcut {
-    grid-template-columns: 1fr 180px 28px;
+    grid-template-columns: 1fr 150px 84px 28px;
   }
 
   .shortcut .state {
