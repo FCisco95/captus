@@ -58,6 +58,7 @@ const ink = frame.getContext("2d", { alpha: false })!;
 const zoom = el<HTMLCanvasElement>("zoom");
 const zoomInk = zoom.getContext("2d", { alpha: false })!;
 const [box, size, lens, where] = [el("box"), el("size"), el("lens"), el("where")];
+const guides = { x: el("guide-x"), y: el("guide-y") };
 const shades = { top: el("top"), left: el("left"), right: el("right"), bottom: el("bottom") };
 
 let open: Open | null = null;
@@ -192,6 +193,13 @@ function draw() {
     const top = y0 / scale() - size.offsetHeight - gap;
     size.style.left = `${clamp(x0 / scale(), gap, Math.max(gap, innerWidth - size.offsetWidth - gap))}px`;
     size.style.top = `${top >= gap ? top : y0 / scale() + gap}px`;
+  }
+  // Lines through the pointer while picking, not while adjusting a finished selection.
+  const guided = mode !== "adjust" && pointer !== null && inside(m, pointer);
+  guides.x.hidden = guides.y.hidden = !guided;
+  if (guided) {
+    guides.x.style.left = `${(pointer!.x - m.x) / scale()}px`;
+    guides.y.style.top = `${(pointer!.y - m.y) / scale()}px`;
   }
   drawLens();
 }
