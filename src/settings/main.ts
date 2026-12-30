@@ -22,7 +22,7 @@ interface Config {
     pill: "full" | "mini" | "hidden";
   };
   recording: { fps: number; format: string; save_dir: string };
-  capture: { detect_windows: boolean; magnifier: boolean; pixel_panels: boolean };
+  capture: { detect_windows: boolean; magnifier: boolean; pixel_panels: boolean; split_tall: boolean };
 }
 
 interface Status {
@@ -320,6 +320,12 @@ document.getElementById("app")!.append(
       (c) => c.capture.pixel_panels,
       (c, on) => (c.capture.pixel_panels = on),
       "Splits a virtual machine or a browser page into panels from the picture. It also splits ordinary windows, so a click may select a part instead of the whole window.",
+    ),
+    checkbox(
+      "Cut scrolling captures into readable pieces",
+      (c) => c.capture.split_tall,
+      (c, on) => (c.capture.split_tall = on),
+      "A very tall picture gets shrunk by chat apps and AI tools until the text cannot be read. Pieces stay sharp and paste together.",
     ),
     checkbox("Show the magnifier", (c) => c.capture.magnifier, (c, on) => (c.capture.magnifier = on)),
   ),

@@ -153,11 +153,14 @@ pub struct Capture {
     /// Also look for panels in the picture itself (inside a virtual machine or a browser page).
     /// Off by default: it splits ordinary windows into parts too.
     pub pixel_panels: bool,
+    /// Cut a scrolling capture into page-sized pieces, so each stays readable where a very tall
+    /// picture would be shrunk (chat apps and AI tools limit the size of an image).
+    pub split_tall: bool,
 }
 
 impl Default for Capture {
     fn default() -> Self {
-        Self { detect_windows: true, magnifier: true, pixel_panels: false }
+        Self { detect_windows: true, magnifier: true, pixel_panels: false, split_tall: true }
     }
 }
 

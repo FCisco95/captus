@@ -40,7 +40,10 @@ pub fn start(app: &AppHandle, rect: Rect) -> anyhow::Result<()> {
     std::thread::spawn(move || {
         match run(rect) {
             Ok(image) => {
-                crate::core::deliver(&app, image, Origin::Region);
+                let parts = if crate::config::get(&app).capture.split_tall { pieces(&image) } else { vec![image] };
+                for part in parts {
+                    crate::core::deliver(&app, part, Origin::Region);
+                }
             }
             Err(e) => log::warn!("scrolling capture failed: {e:#}"),
         }
@@ -101,6 +104,30 @@ fn settle(rect: Rect) -> anyhow::Result<RgbaImage> {
         }
     }
     Ok(last)
+}
+
+// ---- cutting a tall picture into readable pieces
+
+/// Cut a tall picture into pieces about as high as it is wide, each cut placed on an empty row
+/// (between lines of text or paragraphs) when there is one near.
+fn pieces(image: &RgbaImage) -> Vec<RgbaImage> {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let target = width.clamp(1000, 1600);
+    if height <= target * 3 / 2 {
+        return vec![image.clone()];
+    }
+    let marks = signature(image);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while height - from > target * 3 / 2 {
+        // The last empty row in the final fifth of the piece, else a plain cut.
+        let (low, high) = (from + target * 4 / 5, from + target);
+        let cut = (low..high).rev().find(|&y| !busy(&marks[y])).map_or(high, |y| y + 1);
+        out.push(image::imageops::crop_imm(image, 0, from as u32, width as u32, (cut - from) as u32).to_image());
+        from = cut;
+    }
+    out.push(image::imageops::crop_imm(image, 0, from as u32, width as u32, (height - from) as u32).to_image());
+    out
 }
 
 // ---- joining frames
@@ -373,6 +400,32 @@ mod tests {
         assert_eq!(stitcher.push(frame(&page, 1200, 0)), Step::Lost);
         // It goes on from the new place.
         assert_eq!(stitcher.push(frame(&page, 1260, 0)), Step::Moved(60));
+    }
+
+    #[test]
+    fn a_tall_picture_is_cut_on_empty_rows_and_nothing_is_lost() {
+        // Text-like bands of 30 rows with 10 empty rows between them.
+        let mut tall = page(1000, 5000);
+        for y in 0..5000 {
+            if y % 40 >= 30 {
+                for x in 0..1000 {
+                    tall.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+        let parts = pieces(&tall);
+        assert!(parts.len() >= 4, "{} pieces", parts.len());
+        assert_eq!(parts.iter().map(|p| p.height()).sum::<u32>(), 5000);
+        let mut at = 0;
+        for part in &parts {
+            assert!(part.height() <= 1500);
+            assert!(*part == image::imageops::crop_imm(&tall, 0, at, 1000, part.height()).to_image());
+            at += part.height();
+            if at < 5000 {
+                assert!(at % 40 == 0 || at % 40 > 30, "cut inside a line at {at}");
+            }
+        }
+        assert_eq!(pieces(&page(1000, 1200)).len(), 1);
     }
 
     #[test]
