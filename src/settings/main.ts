@@ -22,7 +22,7 @@ interface Config {
     pill: "full" | "mini" | "hidden";
   };
   recording: { fps: number; format: string; save_dir: string };
-  capture: { detect_windows: boolean; magnifier: boolean };
+  capture: { detect_windows: boolean; magnifier: boolean; pixel_panels: boolean };
 }
 
 interface Status {
@@ -314,6 +314,12 @@ document.getElementById("app")!.append(
   section(
     "Capture",
     checkbox("Detect windows and panels under the pointer", (c) => c.capture.detect_windows, (c, on) => (c.capture.detect_windows = on)),
+    checkbox(
+      "Find panels inside flat windows (experimental)",
+      (c) => c.capture.pixel_panels,
+      (c, on) => (c.capture.pixel_panels = on),
+      "Splits a virtual machine or a browser page into panels from the picture. It also splits ordinary windows, so a click may select a part instead of the whole window.",
+    ),
     checkbox("Show the magnifier", (c) => c.capture.magnifier, (c, on) => (c.capture.magnifier = on)),
   ),
   section(

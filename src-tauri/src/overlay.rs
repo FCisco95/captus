@@ -154,11 +154,14 @@ fn open(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
     let previous = native::foreground();
     let screens: Vec<_> = capture::grab_all()?.into_iter().map(|(m, i)| (m, Arc::new(i))).collect();
     let desktop = Rect::bounds(screens.iter().map(|(m, _)| m.rect())).context("no screen found")?;
-    let picks = if crate::config::get(app).capture.detect_windows {
+    let settings = crate::config::get(app).capture;
+    let picks = if settings.detect_windows {
         // Without the list the user can still drag.
         capture::targets()
             .map(|mut targets| {
-                capture::add_pixel_panels(&mut targets, &screens);
+                if settings.pixel_panels {
+                    capture::add_pixel_panels(&mut targets, &screens);
+                }
                 capture::pick_list(&targets, &desktop)
             })
             .unwrap_or_default()

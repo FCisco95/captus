@@ -146,11 +146,14 @@ pub struct Capture {
     pub detect_windows: bool,
     /// Show a magnifier next to the pointer while selecting.
     pub magnifier: bool,
+    /// Also look for panels in the picture itself (inside a virtual machine or a browser page).
+    /// Off by default: it splits ordinary windows into parts too.
+    pub pixel_panels: bool,
 }
 
 impl Default for Capture {
     fn default() -> Self {
-        Self { detect_windows: true, magnifier: true }
+        Self { detect_windows: true, magnifier: true, pixel_panels: false }
     }
 }
 
