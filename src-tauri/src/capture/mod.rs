@@ -9,6 +9,8 @@
 //! macOS is written but UNTESTED: xcap reports points there, so positions are multiplied by the
 //! screen's scale. With two Mac screens of different scale the coordinates may not line up.
 
+mod panels;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -134,6 +136,32 @@ pub(crate) fn pick_list(targets: &[Target], desktop: &Rect) -> Vec<Rect> {
         out.push(window);
     }
     out
+}
+
+/// Add the panels that only show in the pixels (see `panels`) to the windows nothing covers.
+/// A window behind another one is skipped: its picture is partly someone else's.
+pub(crate) fn add_pixel_panels<I: std::borrow::Borrow<RgbaImage>>(targets: &mut [Target], screens: &[(MonitorInfo, I)]) {
+    const MIN_WINDOW: u32 = 200;
+    let mut edges: Vec<Option<panels::Edges>> = screens.iter().map(|_| None).collect();
+    let mut front: Vec<Rect> = Vec::new();
+    for target in targets.iter_mut() {
+        let covered: u64 = front.iter().filter_map(|f| f.intersect(&target.rect)).map(|r| r.area()).sum();
+        front.push(target.rect);
+        if covered * 20 >= target.rect.area() {
+            continue;
+        }
+        for (index, (monitor, image)) in screens.iter().enumerate() {
+            let Some(part) = target.rect.intersect(&monitor.rect()) else { continue };
+            if part.width < MIN_WINDOW || part.height < MIN_WINDOW {
+                continue;
+            }
+            let map = edges[index].get_or_insert_with(|| panels::Edges::new(image.borrow()));
+            let local = Rect { x: part.x - monitor.x, y: part.y - monitor.y, ..part };
+            target.panels.extend(
+                map.panels(local).into_iter().map(|p| Rect { x: p.x + monitor.x, y: p.y + monitor.y, ..p }),
+            );
+        }
+    }
 }
 
 /// Cut `rect` out of the screens' images. It may span screens; space no screen covers is black.

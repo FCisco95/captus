@@ -243,13 +243,47 @@ function drawLens() {
 
 // ---- Selecting
 
-/** The window or panel under the pointer, else the whole screen. */
+/** How many steps outward from the smallest panel the mouse wheel has moved. */
+let level = 0;
+let levelFor = "";
+const holds = (outer: Rect, inner: Rect) =>
+  outer.x <= inner.x &&
+  outer.y <= inner.y &&
+  outer.x + outer.width >= inner.x + inner.width &&
+  outer.y + outer.height >= inner.y + inner.height;
+
+/** The panel or window under the pointer, else the whole screen. The wheel steps to what holds it. */
 function pick(p: Point): Rect | null {
   const { picks, monitor } = open!;
   // No list means the user turned detection off: only dragging selects.
   if (!picks.length) return null;
-  return picks.find((r) => inside(r, p)) ?? { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height };
+  const screen = { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height };
+  const first = picks.find((r) => inside(r, p));
+  if (!first) return screen;
+  const key = `${first.x},${first.y},${first.width},${first.height}`;
+  if (key !== levelFor) {
+    levelFor = key;
+    level = 0;
+  }
+  if (level === 0) return first;
+  // Everything around it, smallest first: the panels that hold it, its window, the screen.
+  const around = picks
+    .filter((r) => r !== first && holds(r, first) && (r.width > first.width || r.height > first.height))
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+  around.push(screen);
+  level = Math.min(level, around.length);
+  return around[level - 1];
 }
+
+addEventListener(
+  "wheel",
+  (e) => {
+    if (!open || !painted || mode !== "hover" || !pointer) return;
+    level = Math.max(0, level + (e.deltaY < 0 ? 1 : -1));
+    track(pointer);
+  },
+  { passive: true },
+);
 
 function track(p: Point) {
   pointer = p;
