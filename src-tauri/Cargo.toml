@@ -1,0 +1,46 @@
+[package]
+name = "captus"
+version = "0.1.0"
+description = "Capture, queue and paste screenshots"
+edition = "2021"
+rust-version = "1.94"
+
+[lib]
+name = "captus_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+xcap = "0.11"
+arboard = "3.7"
+# [deps:capture]
+# [deps:queue]
+# [deps:editor]
+# [deps:shell]
+# [deps:recording]
+
+[target.'cfg(windows)'.dependencies]
+# One shared entry: add the features you need to this list, keep it sorted.
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
