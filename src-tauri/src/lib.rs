@@ -14,7 +14,25 @@ pub mod tray;
 
 use tauri::Manager;
 
+/// Warnings and errors go to stderr. Messages never hold image, clipboard or recognised text.
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info && metadata.target().starts_with("captus")
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("captus {}: {}", record.level(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 pub fn run() {
+    if log::set_logger(&StderrLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = tray::open_settings(app);
@@ -49,10 +67,34 @@ pub fn run() {
             config::config_get,
             config::config_set,
             // [commands:capture] overlay.rs and capture/
+            overlay::overlay_state,
+            overlay::overlay_frame,
+            overlay::overlay_ready,
+            overlay::overlay_nudge,
+            overlay::overlay_confirm,
+            overlay::overlay_cancel,
+            overlay::capture_last_region,
             // [commands:queue] queue.rs and clipboard.rs
+            queue::queue_paste_all,
+            queue::queue_copy_all,
+            queue::pill_clear,
+            queue::pill_thumb,
+            queue::pill_drag,
             // [commands:editor] editor.rs
+            editor::editor_open,
+            editor::editor_current,
+            editor::editor_save,
+            editor::editor_copy,
+            editor::editor_export,
             // [commands:shell] tray.rs and hotkeys.rs
+            hotkeys::hotkey_status,
+            hotkeys::hotkeys_pause,
+            hotkeys::hotkeys_resume,
             // [commands:recording] recording.rs and ocr.rs
+            recording::recording_stop,
+            recording::recording_status,
+            recording::recording_dismiss,
+            ocr::ocr_shot,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Captus")

@@ -1,0 +1,99 @@
+:root {
+  --accent: #4c9dff;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  font: 12px/1 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.shade,
+#box,
+#size,
+#lens {
+  position: absolute;
+  pointer-events: none;
+}
+
+.shade {
+  background: rgb(0 0 0 / 45%);
+}
+
+/* Drawn outside the selection, so the pixels being picked stay visible. */
+#box {
+  outline: 2px solid var(--accent);
+}
+
+#box.adjust {
+  pointer-events: auto;
+  cursor: move;
+}
+
+#box i {
+  display: none;
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -6px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* A bigger area to grab than the dot shows. */
+#box i::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+}
+
+#box.adjust i {
+  display: block;
+}
+
+#size,
+#where {
+  color: #fff;
+  background: rgb(20 22 26 / 88%);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#size {
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+#lens {
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 70%), 0 4px 16px rgb(0 0 0 / 50%);
+}
+
+#lens canvas {
+  display: block;
+}
+
+#where {
+  display: block;
+  padding: 6px 0;
+  text-align: center;
+}

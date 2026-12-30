@@ -1,0 +1,142 @@
+/* The queue pill. Sizes match the constants in src-tauri/src/queue.rs. */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  color: #e4e4e7;
+  font: 12px/1 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
+  cursor: default;
+  user-select: none;
+}
+
+.pill {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  padding: 10px;
+  background: rgba(24, 24, 27, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+}
+
+.status {
+  overflow: hidden;
+  padding-left: 2px;
+  color: #a1a1aa;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.status.notice {
+  color: #fafafa;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+button {
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.actions button {
+  height: 24px;
+  padding: 0 9px;
+  background: rgba(255, 255, 255, 0.07);
+  border-radius: 7px;
+}
+
+.actions button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.shots {
+  display: flex;
+  gap: 8px;
+  height: 54px;
+  overflow: auto hidden;
+  list-style: none;
+  scrollbar-width: none;
+}
+
+.shots li {
+  position: relative;
+  flex: none;
+  width: 84px;
+  height: 54px;
+  overflow: hidden;
+  background: #09090b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+}
+
+.shots li:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.thumb {
+  width: 100%;
+  height: 100%;
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+/* No source yet: keep the broken image icon away. */
+.thumb img:not([src]) {
+  visibility: hidden;
+}
+
+.remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
+  font-size: 13px;
+  line-height: 14px;
+  background: rgba(9, 9, 11, 0.85);
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.shots li:hover .remove,
+.remove:focus-visible {
+  opacity: 1;
+}
+
+.remove:hover {
+  background: #dc2626;
+}

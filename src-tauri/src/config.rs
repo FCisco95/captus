@@ -137,17 +137,47 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// Bring hand-edited or out-of-range values back to something every module can use.
+    fn sanitized(mut self) -> Self {
+        let keys = &mut self.hotkeys;
+        for button in [&mut keys.mouse_region, &mut keys.mouse_paste_queue] {
+            if !matches!(button.as_str(), "" | "X1" | "X2") {
+                button.clear();
+            }
+        }
+        if keys.mouse_paste_queue == keys.mouse_region {
+            keys.mouse_paste_queue.clear();
+        }
+        self.paste.sequence_delay_ms = self.paste.sequence_delay_ms.min(5_000);
+        self.recording.fps = self.recording.fps.clamp(1, 60);
+        if !matches!(self.recording.format.as_str(), "mp4" | "gif") {
+            self.recording.format = Recording::default().format;
+        }
+        self
+    }
+}
+
 pub struct ConfigState(pub Mutex<Config>);
 
 fn path(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("config.json"))
 }
 
+fn parse(text: &str) -> serde_json::Result<Config> {
+    // Notepad may add a byte order mark, which serde_json refuses.
+    serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')).map(Config::sanitized)
+}
+
 pub fn load(app: &AppHandle) -> Config {
-    path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let Some(path) = path(app) else { return Config::default() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
+    parse(&text).unwrap_or_else(|e| {
+        eprintln!("captus: config.json not understood, using defaults: {e}");
+        // The next save would overwrite it, so keep a copy.
+        let _ = std::fs::copy(&path, path.with_extension("json.bad"));
+        Config::default()
+    })
 }
 
 pub fn get(app: &AppHandle) -> Config {
@@ -156,15 +186,24 @@ pub fn get(app: &AppHandle) -> Config {
 
 /// Save and apply new settings, then tell every window and module (`config-changed`).
 pub fn set(app: &AppHandle, config: Config) -> anyhow::Result<()> {
-    if let Some(p) = path(app) {
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir)?;
+    let config = config.sanitized();
+    {
+        let state = app.state::<ConfigState>();
+        // Held while writing, so two saves cannot mix.
+        let mut current = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = path(app) {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            // Written aside and renamed, so a crash cannot leave half a file.
+            let draft = p.with_extension("json.tmp");
+            std::fs::write(&draft, serde_json::to_string_pretty(&config)?)?;
+            std::fs::rename(&draft, &p)?;
         }
-        std::fs::write(p, serde_json::to_string_pretty(&config)?)?;
+        *current = config.clone();
     }
-    *app.state::<ConfigState>().0.lock().unwrap_or_else(|e| e.into_inner()) = config.clone();
-    let _ = app.emit("config-changed", &config);
     crate::hotkeys::apply(app, &config);
+    let _ = app.emit("config-changed", &config);
     Ok(())
 }
 
@@ -188,5 +227,32 @@ mod tests {
         assert_eq!(config.paste.mode, PasteMode::Stitched);
         assert!(config.paste.clear_after);
         assert_eq!(config.hotkeys, Hotkeys::default());
+    }
+
+    #[test]
+    fn a_saved_config_loads_back_the_same() {
+        let config = Config::default();
+        assert_eq!(parse(&serde_json::to_string_pretty(&config).unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn unknown_fields_and_a_byte_order_mark_are_ignored() {
+        let config = parse("\u{feff}{\"from_a_newer_version\":1,\"capture\":{\"magnifier\":false}}").unwrap();
+        assert!(!config.capture.magnifier);
+        assert!(config.capture.detect_windows);
+    }
+
+    #[test]
+    fn values_out_of_range_are_brought_back() {
+        let config = parse(
+            r#"{"hotkeys":{"mouse_region":"X1","mouse_paste_queue":"X1"},
+                "paste":{"sequence_delay_ms":999999},
+                "recording":{"fps":0,"format":"avi"}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.hotkeys.mouse_region, "X1");
+        assert_eq!(config.hotkeys.mouse_paste_queue, "");
+        assert_eq!(config.paste.sequence_delay_ms, 5_000);
+        assert_eq!((config.recording.fps, config.recording.format.as_str()), (1, "mp4"));
     }
 }

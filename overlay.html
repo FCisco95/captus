@@ -4,9 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Captus</title>
+    <link rel="stylesheet" href="/src/overlay/style.css" />
   </head>
   <body>
-    <div id="app"></div>
+    <canvas id="frame"></canvas>
+    <div class="shade" id="top"></div>
+    <div class="shade" id="left"></div>
+    <div class="shade" id="right"></div>
+    <div class="shade" id="bottom"></div>
+    <div id="box" hidden></div>
+    <div id="size" hidden></div>
+    <div id="lens" hidden>
+      <canvas id="zoom"></canvas>
+      <span id="where"></span>
+    </div>
     <script type="module" src="/src/overlay/main.ts"></script>
   </body>
 </html>

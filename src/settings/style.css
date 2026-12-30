@@ -1,0 +1,197 @@
+:root {
+  color-scheme: dark;
+  --bg: #16171a;
+  --panel: #1e2024;
+  --line: #2d3036;
+  --text: #e6e6e3;
+  --quiet: #9a9da3;
+  --accent: #7fb59a;
+  --warn: #e0a066;
+  font: 14px/1.45 "Segoe UI", -apple-system, system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  user-select: none;
+}
+
+#app {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 20px 20px 48px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+header p {
+  margin: 2px 0 18px;
+  color: var(--quiet);
+}
+
+section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+h2,
+h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+
+h3 {
+  margin-top: 16px;
+}
+
+.row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.shortcut {
+  grid-template-columns: 1fr 200px 28px 150px;
+}
+
+.field {
+  grid-template-columns: 1fr 300px;
+}
+
+button,
+select,
+input[type="text"],
+input[type="number"] {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+
+input[type="text"] {
+  user-select: text;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover,
+select:hover {
+  border-color: #474b53;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+input:disabled {
+  opacity: 0.45;
+}
+
+.keys.recording {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.off {
+  padding: 0;
+  color: var(--quiet);
+}
+
+.state {
+  font-size: 12px;
+  color: var(--quiet);
+}
+
+.state.active {
+  color: var(--accent);
+}
+
+.state.taken,
+.state.duplicate,
+.state.invalid,
+.state.failed {
+  color: var(--warn);
+}
+
+.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 9px 0;
+  cursor: pointer;
+}
+
+.check input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+small,
+.note {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.note {
+  margin: 10px 0 0;
+}
+
+.message {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.message.shown {
+  opacity: 1;
+}
+
+.message.error {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+@media (max-width: 600px) {
+  .shortcut {
+    grid-template-columns: 1fr 180px 28px;
+  }
+
+  .shortcut .state {
+    grid-column: 2 / -1;
+  }
+
+  .field {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

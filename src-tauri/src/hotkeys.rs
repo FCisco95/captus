@@ -1,8 +1,101 @@
 //! Global keyboard shortcuts and the extra mouse buttons. Owner: the shell builder.
 //! Each shortcut calls one public function of another module (see docs/ARCHITECTURE.md).
 
-use crate::config::Config;
+use crate::config::{Config, Hotkeys};
+use crate::overlay::Purpose;
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Mutex;
 use tauri::AppHandle;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+/// Everything a shortcut, a side button or the tray menu can ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Region,
+    Fullscreen,
+    Text,
+    Record,
+    PasteQueue,
+    ClearQueue,
+}
+
+impl Action {
+    fn call(self, app: &AppHandle) -> anyhow::Result<()> {
+        match self {
+            Self::Region => crate::overlay::begin(app, Purpose::Shot),
+            Self::Fullscreen => crate::overlay::fullscreen(app),
+            Self::Text => crate::overlay::begin(app, Purpose::Text),
+            Self::Record => crate::recording::toggle(app),
+            Self::PasteQueue => crate::queue::paste_all(app),
+            Self::ClearQueue => {
+                crate::queue::clear(app);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Run `action` on a thread of its own, after `prepare`. Shortcut callbacks, the mouse hook and
+/// menu events must return at once, and these calls can take a while. Asking again while the same
+/// action is still running does nothing.
+pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
+    static BUSY: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+    struct Free(&'static AtomicBool);
+    impl Drop for Free {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    let busy = &BUSY[action as usize];
+    if busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let free = Free(busy);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _free = free;
+        prepare();
+        if let Err(e) = action.call(&app) {
+            eprintln!("captus: {action:?} failed: {e:#}");
+        }
+    });
+}
+
+/// Give the keyboard back to the app that had it before the tray menu opened.
+pub(crate) fn focus_last_app() {
+    input::focus_last_app();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Off,
+    Active,
+    /// Windows or macOS refused it, almost always because another app holds it.
+    Taken,
+    /// The same keys as another Captus action.
+    Duplicate,
+    Invalid,
+    /// Not built on this system.
+    Unsupported,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    /// The field name in `config.hotkeys`.
+    pub name: &'static str,
+    pub state: State,
+}
+
+static STATUS: Mutex<Vec<Status>> = Mutex::new(Vec::new());
+/// True while the settings window is recording a new shortcut.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+/// The side button mapped to each mouse action: 0 none, 1 X1 (mouse 4), 2 X2 (mouse 5).
+static MOUSE_REGION: AtomicU8 = AtomicU8::new(0);
+static MOUSE_PASTE: AtomicU8 = AtomicU8::new(0);
 
 pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     apply(app, &crate::config::get(app));
@@ -10,4 +103,358 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
 }
 
 /// Drop every registered shortcut and register the ones in `config`. Called on every settings change.
-pub fn apply(_app: &AppHandle, _config: &Config) {}
+pub fn apply(app: &AppHandle, config: &Config) {
+    let keys = config.hotkeys.clone();
+    let handle = app.clone();
+    // The plugin registers on the main thread. Doing the whole pass there keeps two calls from
+    // interleaving. This runs at once when the caller is already on it.
+    if let Err(e) = app.run_on_main_thread(move || register(&handle, &keys)) {
+        eprintln!("captus: shortcuts not applied: {e}");
+    }
+}
+
+type Planned = (&'static str, Action, Result<Shortcut, State>);
+
+/// Which shortcuts to register, and why the others are left out.
+fn plan(keys: &Hotkeys) -> Vec<Planned> {
+    let mut seen = Vec::new();
+    [
+        ("region", Action::Region, &keys.region),
+        ("fullscreen", Action::Fullscreen, &keys.fullscreen),
+        ("paste_queue", Action::PasteQueue, &keys.paste_queue),
+        ("clear_queue", Action::ClearQueue, &keys.clear_queue),
+        ("record", Action::Record, &keys.record),
+        ("text", Action::Text, &keys.text),
+    ]
+    .into_iter()
+    .map(|(name, action, text)| {
+        let text = text.trim();
+        let parsed = if text.is_empty() {
+            Err(State::Off)
+        } else {
+            match text.parse::<Shortcut>() {
+                Err(_) => Err(State::Invalid),
+                Ok(s) if seen.contains(&s.id()) => Err(State::Duplicate),
+                Ok(s) => {
+                    seen.push(s.id());
+                    Ok(s)
+                }
+            }
+        };
+        (name, action, parsed)
+    })
+    .collect()
+}
+
+fn unregister(app: &AppHandle) {
+    if let Err(e) = app.global_shortcut().unregister_all() {
+        eprintln!("captus: could not release the shortcuts: {e}");
+    }
+}
+
+fn register(app: &AppHandle, keys: &Hotkeys) {
+    PAUSED.store(false, Ordering::SeqCst);
+    unregister(app);
+
+    let mut status = Vec::new();
+    for (name, action, parsed) in plan(keys) {
+        let state = match parsed {
+            Err(state) => state,
+            Ok(shortcut) => {
+                let done = app.global_shortcut().on_shortcut(shortcut, move |app, _, event| {
+                    if event.state == ShortcutState::Pressed {
+                        run(app, action, || {});
+                    }
+                });
+                match done {
+                    Ok(()) => State::Active,
+                    Err(e) => {
+                        eprintln!("captus: shortcut {name} not registered: {e}");
+                        State::Taken
+                    }
+                }
+            }
+        };
+        status.push(Status { name, state });
+    }
+
+    // `config` never maps one button to both.
+    let region = button(&keys.mouse_region);
+    let paste = button(&keys.mouse_paste_queue);
+    MOUSE_REGION.store(region, Ordering::SeqCst);
+    MOUSE_PASTE.store(paste, Ordering::SeqCst);
+    let hooked = input::start(app);
+    let mouse_state = |button: u8| match button {
+        0 => State::Off,
+        _ if !cfg!(windows) => State::Unsupported,
+        _ if hooked => State::Active,
+        _ => State::Failed,
+    };
+    status.push(Status { name: "mouse_region", state: mouse_state(region) });
+    status.push(Status { name: "mouse_paste_queue", state: mouse_state(paste) });
+
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status;
+}
+
+fn button(value: &str) -> u8 {
+    match value {
+        "X1" => 1,
+        "X2" => 2,
+        _ => 0,
+    }
+}
+
+/// What the hook does with one side button event (`button` is 1 or 2): keep it from other apps,
+/// and maybe run something. `kept` remembers the presses we swallowed, so their release is
+/// swallowed too, even if the settings changed in between.
+#[cfg(any(windows, test))]
+fn side_button(button: u8, down: bool, region: u8, paste: u8, kept: &mut u8) -> (bool, Option<Action>) {
+    let bit = 1u8 << button;
+    if !down {
+        let swallow = *kept & bit != 0;
+        *kept &= !bit;
+        return (swallow, None);
+    }
+    let action = if button == region {
+        Some(Action::Region)
+    } else if button == paste {
+        Some(Action::PasteQueue)
+    } else {
+        None
+    };
+    if action.is_some() {
+        *kept |= bit;
+    } else {
+        *kept &= !bit;
+    }
+    (action.is_some(), action)
+}
+
+#[tauri::command]
+pub fn hotkey_status() -> Vec<Status> {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Release the shortcuts so the settings window can hear the keys while recording a new one.
+#[tauri::command]
+pub fn hotkeys_pause(app: AppHandle) {
+    PAUSED.store(true, Ordering::SeqCst);
+    unregister(&app);
+}
+
+#[tauri::command]
+pub fn hotkeys_resume(app: AppHandle) {
+    resume(&app);
+}
+
+/// Register again if a recording left the shortcuts released.
+pub(crate) fn resume(app: &AppHandle) {
+    if PAUSED.load(Ordering::SeqCst) {
+        apply(app, &crate::config::get(app));
+    }
+}
+
+#[cfg(windows)]
+mod input {
+    //! One thread with a message loop for the two Windows hooks: the low-level mouse hook (side
+    //! buttons) and a note of which app has the keyboard (for "Paste queue" in the tray menu).
+
+    use super::{run, side_button, Action, MOUSE_PASTE, MOUSE_REGION};
+    use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::OnceLock;
+    use tauri::AppHandle;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetClassNameW, GetForegroundWindow, GetMessageW, IsWindow, SetForegroundWindow,
+        SetWindowsHookExW, EVENT_SYSTEM_FOREGROUND, HC_ACTION, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    };
+
+    static PRESSED: OnceLock<Sender<Action>> = OnceLock::new();
+    static KEPT: AtomicU8 = AtomicU8::new(0);
+    static LAST_APP: AtomicIsize = AtomicIsize::new(0);
+
+    /// Start the hooks, once. False if Windows refused the mouse hook.
+    pub fn start(app: &AppHandle) -> bool {
+        static HOOKED: OnceLock<bool> = OnceLock::new();
+        *HOOKED.get_or_init(|| {
+            let app = app.clone();
+            let (send, receive) = channel::<Action>();
+            let _ = PRESSED.set(send);
+            std::thread::spawn(move || {
+                for action in receive {
+                    run(&app, action, || {});
+                }
+            });
+            let (ready, hooked) = channel();
+            std::thread::spawn(move || unsafe { pump(ready) });
+            hooked.recv().unwrap_or(false)
+        })
+    }
+
+    unsafe fn pump(ready: Sender<bool>) {
+        let module = GetModuleHandleW(None).ok().map(Into::into);
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_event), module, 0);
+        if let Err(e) = &mouse {
+            eprintln!("captus: mouse buttons not watched: {e}");
+        }
+        LAST_APP.store(GetForegroundWindow().0 as isize, Ordering::SeqCst);
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let _ = ready.send(mouse.is_ok());
+        // Both hooks are delivered while this thread waits for messages.
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {}
+    }
+
+    /// Runs for every mouse event in the system, so it only reads flags and sends on a channel.
+    unsafe extern "system" fn mouse_event(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let message = wparam.0 as u32;
+        if code == HC_ACTION as i32 && (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP) {
+            let data = (*(lparam.0 as *const MSLLHOOKSTRUCT)).mouseData;
+            let button = (data >> 16) as u16; // XBUTTON1 = 1, XBUTTON2 = 2
+            if button == 1 || button == 2 {
+                let mut kept = KEPT.load(Ordering::SeqCst);
+                let (swallow, action) = side_button(
+                    button as u8,
+                    message == WM_XBUTTONDOWN,
+                    MOUSE_REGION.load(Ordering::SeqCst),
+                    MOUSE_PASTE.load(Ordering::SeqCst),
+                    &mut kept,
+                );
+                KEPT.store(kept, Ordering::SeqCst);
+                if let (Some(action), Some(send)) = (action, PRESSED.get()) {
+                    let _ = send.send(action);
+                }
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    unsafe extern "system" fn foreground_changed(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        window: HWND,
+        object: i32,
+        _child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if window.0.is_null() || object != 0 {
+            return;
+        }
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(window, &mut class).max(0) as usize;
+        if !is_shell(&String::from_utf16_lossy(&class[..length])) {
+            LAST_APP.store(window.0 as isize, Ordering::SeqCst);
+        }
+    }
+
+    /// The taskbar, tray overflow, Start, Alt+Tab and desktop: never where a paste should go.
+    fn is_shell(class: &str) -> bool {
+        matches!(
+            class,
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "XamlExplorerHostIslandWindow"
+                | "Windows.UI.Core.CoreWindow"
+                | "MultitaskingViewFrame"
+                | "ForegroundStaging"
+                | "Progman"
+                | "WorkerW"
+        )
+    }
+
+    pub fn focus_last_app() {
+        let window = HWND(LAST_APP.load(Ordering::SeqCst) as *mut _);
+        unsafe {
+            if !window.0.is_null() && IsWindow(Some(window)).as_bool() {
+                let _ = SetForegroundWindow(window);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod input {
+    //! The side-button hook is not built on macOS yet. Untested.
+
+    pub fn start(_app: &tauri::AppHandle) -> bool {
+        false
+    }
+
+    pub fn focus_last_app() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn states(keys: &Hotkeys) -> Vec<Option<State>> {
+        plan(keys).into_iter().map(|(_, _, parsed)| parsed.err()).collect()
+    }
+
+    #[test]
+    fn the_default_shortcuts_all_parse_and_differ() {
+        assert_eq!(states(&Hotkeys::default()), vec![None; 6]);
+    }
+
+    #[test]
+    fn an_off_bad_or_repeated_shortcut_does_not_stop_the_others() {
+        let keys = Hotkeys {
+            region: String::new(),
+            fullscreen: "Ctrl+Nope".into(),
+            clear_queue: "Ctrl+Alt+V".into(),
+            ..Hotkeys::default()
+        };
+        assert_eq!(
+            states(&keys),
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None]
+        );
+    }
+
+    /// The names the settings window's recorder produces (src/settings/keys.ts).
+    #[test]
+    fn recorded_key_names_parse() {
+        for keys in [
+            "PrintScreen", "Ctrl+PrintScreen", "F13", "Shift+F1", "Super+Alt+1", "Ctrl+Shift+Up",
+            "Ctrl+Alt+Numpad0", "Ctrl+Alt+NumpadAdd", "Ctrl+Alt+Minus", "Ctrl+Alt+BracketLeft",
+            "Ctrl+Alt+Backquote", "Ctrl+Alt+PageDown", "Ctrl+Alt+Space", "Pause", "ScrollLock",
+        ] {
+            assert!(keys.parse::<Shortcut>().is_ok(), "{keys} does not parse");
+        }
+    }
+
+    #[test]
+    fn a_mapped_side_button_is_swallowed_down_and_up() {
+        let mut kept = 0;
+        assert_eq!(side_button(2, true, 2, 0, &mut kept), (true, Some(Action::Region)));
+        // The mapping is removed while the button is held: the release is still ours.
+        assert_eq!(side_button(2, false, 0, 0, &mut kept), (true, None));
+        assert_eq!(kept, 0);
+    }
+
+    #[test]
+    fn an_unmapped_side_button_passes_through() {
+        let mut kept = 0;
+        assert_eq!(side_button(1, true, 2, 0, &mut kept), (false, None));
+        // Mapped between down and up: the app saw the down, so it gets the up.
+        assert_eq!(side_button(1, false, 1, 0, &mut kept), (false, None));
+        assert_eq!(side_button(1, true, 2, 1, &mut kept), (true, Some(Action::PasteQueue)));
+    }
+}

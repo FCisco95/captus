@@ -2,19 +2,497 @@
 //! other apps copy. Owner: the queue builder. Frontend: src/pill/ (pill.html), label `pill`.
 //! The list itself lives in `core::Store`.
 
-use tauri::AppHandle;
+use crate::config::PasteMode;
+use crate::core::{Origin, Shot};
+use image::{Rgba, RgbaImage};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::time::Duration;
+use tauri::{
+    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
-pub fn init(_app: &AppHandle) -> anyhow::Result<()> {
+const PILL: &str = "pill";
+
+// The pill's layout in logical pixels. src/pill/pill.css uses the same numbers.
+const THUMB: (f64, f64) = (84.0, 54.0);
+const GAP: f64 = 8.0;
+const PAD: f64 = 10.0;
+const HEADER: f64 = 24.0;
+const BORDER: f64 = 1.0;
+/// Room for the header's buttons, and for seven thumbnails before the row scrolls.
+const WIDTH: (f64, f64) = (268.0, 658.0);
+const SCREEN_MARGIN: f64 = 16.0;
+
+/// White space between shots in a stitched image, in pixels.
+const STITCH_GAP: u32 = 16;
+
+pub fn init(app: &AppHandle) -> anyhow::Result<()> {
+    // Anything here is left over from a crash.
+    wipe_temp();
+    app.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("captus-queue")
+            .on_event(|_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    wipe_temp();
+                }
+            })
+            .build(),
+    )?;
+    create_pill(app)?;
+    let handle = app.clone();
+    app.listen_any("queue-changed", move |_| {
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            native::give_focus_back();
+            show_or_hide(&app);
+        });
+    });
+    watch(app.clone());
     Ok(())
 }
 
 /// Paste every shot into the focused app, in order, using the mode from the settings.
-pub fn paste_all(_app: &AppHandle) -> anyhow::Result<()> {
-    anyhow::bail!("the queue is not built yet")
+/// Returns at once: the work happens on its own thread, and problems show in the pill.
+pub fn paste_all(app: &AppHandle) -> anyhow::Result<()> {
+    start(app, true);
+    Ok(())
 }
 
 /// Empty the queue and wipe any temp files.
 pub fn clear(app: &AppHandle) {
+    wipe_temp();
     crate::core::store(app).clear();
     crate::core::changed(app);
+}
+
+#[tauri::command]
+pub fn queue_paste_all(app: AppHandle) {
+    start(&app, true);
+}
+
+/// Put the whole queue on the clipboard, to paste by hand. The queue stays as it is.
+#[tauri::command]
+pub fn queue_copy_all(app: AppHandle) {
+    start(&app, false);
+}
+
+/// The pill's Clear button. Unlike `core::queue_clear` it also wipes the temp files.
+#[tauri::command]
+pub fn pill_clear(app: AppHandle) {
+    clear(&app);
+}
+
+/// A small PNG of one shot. Async, so encoding never holds up the main thread.
+#[tauri::command]
+pub async fn pill_thumb(app: AppHandle, id: u64) -> Result<tauri::ipc::Response, String> {
+    let shot = crate::core::store(&app).get(id).ok_or("That screenshot is no longer in the queue")?;
+    let (width, height) = shot.image.dimensions();
+    let scale = (200.0 / f64::from(width)).min(130.0 / f64::from(height)).min(1.0);
+    let small = image::imageops::thumbnail(
+        shot.image.as_ref(),
+        ((f64::from(width) * scale) as u32).max(1),
+        ((f64::from(height) * scale) as u32).max(1),
+    );
+    crate::core::png_bytes(&small).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Move the pill with the pointer until the mouse button comes up.
+#[tauri::command(async)]
+pub fn pill_drag(window: WebviewWindow) {
+    native::drag(&window);
+}
+
+/// Run one paste (or copy) on its own thread. A second request while one is running is dropped.
+fn start(app: &AppHandle, send_keys: bool) {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _running = match RUNNING.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        match paste(&app, send_keys) {
+            Ok(true) if !send_keys => {
+                let keys = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+                notice(&app, &format!("Copied. Press {keys} to paste."));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("paste failed: {e:#}");
+                notice(&app, &format!("Not pasted: {e:#}"));
+            }
+        }
+    });
+}
+
+/// False when the queue was empty, so nothing happened.
+fn paste(app: &AppHandle, send_keys: bool) -> anyhow::Result<bool> {
+    let shots = crate::core::store(app).all();
+    if shots.is_empty() {
+        return Ok(false);
+    }
+    let settings = crate::config::get(app).paste;
+    // Before anything looks at which app is in front.
+    native::give_focus_back();
+    wipe_temp();
+
+    match settings.mode {
+        PasteMode::Stitched => {
+            crate::clipboard::write_image(app, &stitch(&shots))?;
+            if send_keys {
+                crate::clipboard::send_paste()?;
+            }
+        }
+        PasteMode::Sequence if send_keys => {
+            for (i, shot) in shots.iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(settings.sequence_delay_ms));
+                }
+                crate::clipboard::write_image(app, &shot.image)?;
+                crate::clipboard::send_paste()?;
+            }
+        }
+        // Files. Also Sequence when only copying: one paste by hand has to carry them all.
+        _ => {
+            let files = write_temp(&temp_dir(), &shots)?;
+            crate::clipboard::write_files(app, &files)?;
+            if send_keys {
+                crate::clipboard::send_paste()?;
+            }
+        }
+    }
+
+    // Only what was pasted: a shot taken while pasting stays. Copying alone removes nothing.
+    if send_keys && settings.clear_after {
+        let store = crate::core::store(app);
+        for shot in &shots {
+            store.remove(shot.id);
+        }
+        crate::core::changed(app);
+    }
+    Ok(true)
+}
+
+fn notice(app: &AppHandle, text: &str) {
+    let _ = app.emit_to(PILL, "pill-notice", text);
+}
+
+/// Where pasted files live until the next paste, a clear, or exit.
+fn temp_dir() -> PathBuf {
+    std::env::temp_dir().join("captus-paste")
+}
+
+fn wipe_temp() {
+    // A file another app still holds open stays until the next wipe.
+    let _ = std::fs::remove_dir_all(temp_dir());
+}
+
+/// `01.png`, `02.png`, ... with enough digits that they sort in order.
+fn file_name(index: usize, count: usize) -> String {
+    let digits = count.to_string().len().max(2);
+    format!("{:0digits$}.png", index + 1)
+}
+
+fn write_temp(dir: &Path, shots: &[Shot]) -> anyhow::Result<Vec<PathBuf>> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    // The Windows temp folder is already private to the user.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    shots
+        .iter()
+        .enumerate()
+        .map(|(i, shot)| {
+            let path = dir.join(file_name(i, shots.len()));
+            std::fs::write(&path, crate::core::png_bytes(&shot.image)?)?;
+            Ok(path)
+        })
+        .collect()
+}
+
+fn stitched_size(sizes: &[(u32, u32)]) -> (u32, u32) {
+    let width = sizes.iter().map(|s| s.0).max().unwrap_or(0);
+    let gaps = STITCH_GAP * sizes.len().saturating_sub(1) as u32;
+    (width, sizes.iter().map(|s| s.1).sum::<u32>() + gaps)
+}
+
+/// The shots top to bottom, left aligned, on white.
+fn stitch(shots: &[Shot]) -> RgbaImage {
+    let sizes: Vec<_> = shots.iter().map(|s| s.image.dimensions()).collect();
+    let (width, height) = stitched_size(&sizes);
+    let mut out = RgbaImage::from_pixel(width, height, Rgba([255; 4]));
+    let mut y = 0i64;
+    for shot in shots {
+        image::imageops::overlay(&mut out, shot.image.as_ref(), 0, y);
+        y += i64::from(shot.image.height() + STITCH_GAP);
+    }
+    out
+}
+
+/// Logical size of the pill holding `count` shots.
+fn pill_size(count: usize) -> (f64, f64) {
+    let n = count.max(1) as f64;
+    let row = n * THUMB.0 + (n - 1.0) * GAP + 2.0 * (PAD + BORDER);
+    (row.clamp(WIDTH.0, WIDTH.1), PAD + HEADER + GAP + THUMB.1 + PAD + 2.0 * BORDER)
+}
+
+fn create_pill(app: &AppHandle) -> anyhow::Result<()> {
+    let (width, height) = pill_size(1);
+    let window = WebviewWindowBuilder::new(app, PILL, WebviewUrl::App("pill.html".into()))
+        .title("Captus queue")
+        .inner_size(width, height)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .closable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        // It must never take the keyboard, or the paste would land in it.
+        .focused(false)
+        .focusable(false)
+        .accept_first_mouse(true)
+        // Keeps the pill out of the next screenshot or recording.
+        .content_protected(true)
+        .visible(false)
+        .build()?;
+    native::never_activate(&window)?;
+    Ok(())
+}
+
+fn show_or_hide(app: &AppHandle) {
+    let Some(pill) = app.get_webview_window(PILL) else { return };
+    let count = crate::core::store(app).len();
+    if count == 0 {
+        let _ = pill.hide();
+        return;
+    }
+    if let Err(e) = place(&pill, count) {
+        log::warn!("placing the pill failed: {e}");
+    }
+    let _ = pill.show();
+}
+
+/// Size the pill for `count` shots, keeping its bottom right corner where it is (the user may have
+/// dragged it). The first time, or when that screen is gone, it goes bottom right of the primary.
+fn place(pill: &WebviewWindow, count: usize) -> tauri::Result<()> {
+    static PLACED: AtomicBool = AtomicBool::new(false);
+    let mut kept = None;
+    if PLACED.load(Ordering::Relaxed) {
+        let (at, size) = (pill.outer_position()?, pill.outer_size()?);
+        let (right, bottom) = (at.x + size.width as i32, at.y + size.height as i32);
+        kept = pill.available_monitors()?.iter().find_map(|m| {
+            let (from, size) = (m.position(), m.size());
+            let inside = (from.x..from.x + size.width as i32).contains(&(right - 1))
+                && (from.y..from.y + size.height as i32).contains(&(bottom - 1));
+            inside.then(|| (m.scale_factor(), right, bottom))
+        });
+    }
+    let (scale, right, bottom) = match kept {
+        Some(corner) => corner,
+        None => {
+            let Some(monitor) = pill.primary_monitor()? else { return Ok(()) };
+            let (area, scale) = (monitor.work_area(), monitor.scale_factor());
+            let margin = (SCREEN_MARGIN * scale) as i32;
+            (
+                scale,
+                area.position.x + area.size.width as i32 - margin,
+                area.position.y + area.size.height as i32 - margin,
+            )
+        }
+    };
+    let (width, height) = pill_size(count);
+    let size = PhysicalSize::new((width * scale).round() as u32, (height * scale).round() as u32);
+    let at = PhysicalPosition::new(right - size.width as i32, bottom - size.height as i32);
+    // Move first, so the size is applied with the target screen's scaling, then settle.
+    pill.set_position(at)?;
+    pill.set_size(size)?;
+    pill.set_position(at)?;
+    PLACED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// A slow tick: note which app is in front, and collect copied images when the setting is on.
+fn watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut seen = crate::clipboard::sequence();
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            native::remember_foreground();
+            if !crate::config::get(&app).paste.watch_clipboard {
+                // What was copied while it was off is never picked up later.
+                seen = crate::clipboard::sequence();
+                continue;
+            }
+            if let Some(image) = crate::clipboard::foreign_image(&mut seen) {
+                if !crate::core::store(&app).all().iter().any(|s| *s.image == image) {
+                    crate::core::deliver(&app, image, Origin::Clipboard);
+                }
+            }
+        }
+    });
+}
+
+/// What Windows needs beyond Tauri to keep the pill out of the way of the keyboard.
+#[cfg(windows)]
+mod native {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::time::Duration;
+    use tauri::WebviewWindow;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, SetForegroundWindow, SetWindowPos,
+        MA_NOACTIVATE, SM_SWAPBUTTON, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_MOUSEACTIVATE,
+    };
+
+    static PILL: AtomicIsize = AtomicIsize::new(0);
+    static LAST_APP: AtomicIsize = AtomicIsize::new(0);
+
+    /// Tauri's handle comes from another version of the `windows` crate.
+    fn handle(window: &WebviewWindow) -> tauri::Result<HWND> {
+        Ok(HWND(window.hwnd()?.0 as _))
+    }
+
+    unsafe extern "system" fn refuse_clicks_activating(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if message == WM_MOUSEACTIVATE {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// `focusable(false)` sets WS_EX_NOACTIVATE. The webview's own child windows can still ask to
+    /// be activated on a click, so answer no to that too. Call on the main thread.
+    pub fn never_activate(window: &WebviewWindow) -> anyhow::Result<()> {
+        let hwnd = handle(window)?;
+        PILL.store(hwnd.0 as isize, Ordering::Relaxed);
+        let done = unsafe { SetWindowSubclass(hwnd, Some(refuse_clicks_activating), 1, 0) };
+        anyhow::ensure!(done.as_bool(), "could not keep the pill from taking focus");
+        Ok(())
+    }
+
+    pub fn remember_foreground() {
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        if front != 0 && front != PILL.load(Ordering::Relaxed) {
+            LAST_APP.store(front, Ordering::Relaxed);
+        }
+    }
+
+    /// Last resort: if the pill ended up in front anyway, hand the keyboard back.
+    pub fn give_focus_back() {
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        let last = LAST_APP.load(Ordering::Relaxed);
+        if front != 0 && front == PILL.load(Ordering::Relaxed) && last != 0 {
+            unsafe {
+                let _ = SetForegroundWindow(HWND(last as _));
+            }
+        }
+    }
+
+    /// A window that never activates does not follow the pointer in the system's own move loop,
+    /// so move it by hand.
+    pub fn drag(window: &WebviewWindow) {
+        let (Ok(hwnd), Ok(origin)) = (handle(window), window.outer_position()) else { return };
+        let mut start = POINT::default();
+        if unsafe { GetCursorPos(&mut start) }.is_err() {
+            return;
+        }
+        let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        while unsafe { GetAsyncKeyState(button.0.into()) } < 0 {
+            let mut now = POINT::default();
+            if unsafe { GetCursorPos(&mut now) }.is_ok() {
+                let (x, y) = (origin.x + now.x - start.x, origin.y + now.y - start.y);
+                let _ = unsafe { SetWindowPos(hwnd, None, x, y, 0, 0, flags) };
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+}
+
+/// Not tested: none of this has run on a Mac.
+#[cfg(not(windows))]
+mod native {
+    use tauri::WebviewWindow;
+
+    pub fn never_activate(_window: &WebviewWindow) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    pub fn remember_foreground() {}
+
+    pub fn give_focus_back() {}
+
+    pub fn drag(window: &WebviewWindow) {
+        let _ = window.start_dragging();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn shot(width: u32, height: u32, grey: u8) -> Shot {
+        let image = RgbaImage::from_pixel(width, height, Rgba([grey, grey, grey, 255]));
+        Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region }
+    }
+
+    #[test]
+    fn stitched_is_as_wide_as_the_widest_with_gaps_between() {
+        assert_eq!(stitched_size(&[]), (0, 0));
+        assert_eq!(stitched_size(&[(10, 5)]), (10, 5));
+        assert_eq!(stitched_size(&[(10, 5), (30, 7), (20, 9)]), (30, 21 + 2 * STITCH_GAP));
+    }
+
+    #[test]
+    fn stitched_keeps_order_on_white() {
+        let out = stitch(&[shot(4, 2, 10), shot(2, 3, 20)]);
+        assert_eq!(out.dimensions(), (4, 5 + STITCH_GAP));
+        assert_eq!(out.get_pixel(0, 0).0, [10, 10, 10, 255]);
+        assert_eq!(out.get_pixel(0, 2).0, [255; 4], "gap");
+        assert_eq!(out.get_pixel(0, 2 + STITCH_GAP).0, [20, 20, 20, 255]);
+        assert_eq!(out.get_pixel(3, 2 + STITCH_GAP).0, [255; 4], "right of the narrower shot");
+    }
+
+    #[test]
+    fn temp_files_are_numbered_so_they_sort_in_order() {
+        assert_eq!(file_name(0, 7), "01.png");
+        assert_eq!(file_name(11, 12), "12.png");
+        assert_eq!(file_name(0, 120), "001.png");
+    }
+
+    #[test]
+    fn temp_files_hold_the_shots_in_order() {
+        let dir = std::env::temp_dir().join(format!("captus-test-{}", std::process::id()));
+        let files = write_temp(&dir, &[shot(2, 2, 10), shot(3, 3, 20)]).unwrap();
+        assert_eq!(files, [dir.join("01.png"), dir.join("02.png")]);
+        assert_eq!(image::open(&files[1]).unwrap().to_rgba8(), *shot(3, 3, 20).image);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pill_grows_with_the_queue_up_to_seven() {
+        assert_eq!(pill_size(1), (WIDTH.0, 108.0));
+        assert!(pill_size(5).0 > pill_size(4).0);
+        assert_eq!(pill_size(7).0, WIDTH.1);
+        assert_eq!(pill_size(30).0, WIDTH.1);
+    }
 }

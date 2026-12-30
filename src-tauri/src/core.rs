@@ -130,6 +130,21 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
             log::warn!("copy to clipboard failed: {e:#}");
         }
     }
+    let save_dir = config.after_capture.save_dir.trim().to_string();
+    if !save_dir.is_empty() && origin != Origin::Clipboard {
+        // The user asked for a file per capture. Encode off this thread: a full screen takes a moment.
+        let copy = image.clone();
+        std::thread::spawn(move || {
+            let dir = std::path::PathBuf::from(save_dir);
+            let saved = std::fs::create_dir_all(&dir)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| png_bytes(&copy))
+                .and_then(|png| Ok(std::fs::write(dir.join(format!("Captus {}.png", now_ms())), png)?));
+            if let Err(e) = saved {
+                log::warn!("saving the capture failed: {e:#}");
+            }
+        });
+    }
     let id = store(app).add(image, origin);
     changed(app);
     if config.after_capture.open_editor && matches!(origin, Origin::Region | Origin::Window | Origin::Fullscreen) {
@@ -153,8 +168,8 @@ pub fn queue_list(app: AppHandle) -> Vec<ShotMeta> {
 
 #[tauri::command]
 pub fn queue_clear(app: AppHandle) {
-    store(&app).clear();
-    changed(&app);
+    // Through the queue module, so its temp files are wiped too.
+    crate::queue::clear(&app);
 }
 
 #[tauri::command]
