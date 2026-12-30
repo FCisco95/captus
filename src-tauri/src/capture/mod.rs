@@ -142,7 +142,7 @@ pub(crate) fn pick_list(targets: &[Target], desktop: &Rect) -> Vec<Rect> {
 /// A window behind another one is skipped: its picture is partly someone else's.
 pub(crate) fn add_pixel_panels<I: std::borrow::Borrow<RgbaImage>>(targets: &mut [Target], screens: &[(MonitorInfo, I)]) {
     const MIN_WINDOW: u32 = 200;
-    let mut edges: Vec<Option<panels::Edges>> = screens.iter().map(|_| None).collect();
+    let mut edges: Vec<Option<panels::Edges<'_>>> = screens.iter().map(|_| None).collect();
     let mut front: Vec<Rect> = Vec::new();
     for target in targets.iter_mut() {
         let covered: u64 = front.iter().filter_map(|f| f.intersect(&target.rect)).map(|r| r.area()).sum();

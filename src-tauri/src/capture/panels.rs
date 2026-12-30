@@ -12,16 +12,22 @@ use image::RgbaImage;
 /// A colour step smaller than this is noise (video compression of a remote screen).
 const STEP: u8 = 5;
 /// A boundary must show along this much of the region it crosses.
-const COVER: f32 = 0.9;
-/// No panel is narrower or lower than this.
+const COVER: f32 = 0.93;
+/// Two boundaries closer than this are not split apart.
 const MIN: usize = 40;
+/// A part thinner than this (a toolbar, a tab strip) is not offered as a panel of its own.
+const MIN_OFFERED: usize = 80;
+/// Next to a real boundary at least one side is this much a single colour: a border line or a
+/// flat background. The edge of a line of text or of a picture's detail is not.
+const FLAT: f32 = 0.6;
 /// More boundaries than this in one direction is content (a table, a list), not layout.
 const MAX_CUTS: usize = 10;
-const MAX_DEPTH: usize = 6;
+const MAX_DEPTH: usize = 5;
 const MAX_PANELS: usize = 400;
 
 /// Where the picture changes, counted so any span can be measured at once.
-pub(crate) struct Edges {
+pub(crate) struct Edges<'a> {
+    image: &'a RgbaImage,
     width: usize,
     height: usize,
     /// `below[y * (width + 1) + x]`: how many pixels of row `y` left of column `x` differ from
@@ -35,8 +41,8 @@ pub(crate) struct Edges {
 /// A region of the image: left, top, right, bottom (right and bottom not included).
 type Area = (usize, usize, usize, usize);
 
-impl Edges {
-    pub fn new(image: &RgbaImage) -> Self {
+impl<'a> Edges<'a> {
+    pub fn new(image: &'a RgbaImage) -> Self {
         let (width, height) = (image.width() as usize, image.height() as usize);
         let raw: &[u8] = image.as_raw();
         let differs = |a: usize, b: usize| {
@@ -53,7 +59,7 @@ impl Edges {
                 beside[x * (height + 1) + y + 1] = beside[x * (height + 1) + y] + right;
             }
         }
-        Self { width, height, below, beside }
+        Self { image, width, height, below, beside }
     }
 
     /// The share of row `y` between two columns that differs from the row under it.
@@ -66,6 +72,23 @@ impl Edges {
     fn along(&self, x: usize, y0: usize, y1: usize) -> f32 {
         let column = x * (self.height + 1);
         f32::from(self.beside[column + y1] - self.beside[column + y0]) / (y1 - y0) as f32
+    }
+
+    /// Whether the pixels from `(x, y)` on, `count` of them one `(dx, dy)` step apart, are mostly
+    /// one colour.
+    fn flat(&self, x: usize, y: usize, dx: usize, dy: usize, count: usize) -> bool {
+        let raw: &[u8] = self.image.as_raw();
+        let at = |i: usize| ((y + i * dy) * self.width + x + i * dx) * 4;
+        let stride = (count / 400).max(1);
+        // Whichever colour is the common one, one of these five places very likely has it.
+        [1, 3, 5, 7, 9].iter().any(|tenth| {
+            let probe = at(count * tenth / 10);
+            let same = (0..count)
+                .step_by(stride)
+                .filter(|&i| (0..3).all(|c| raw[at(i) + c].abs_diff(raw[probe + c]) < STEP))
+                .count();
+            same as f32 >= FLAT * (count.div_ceil(stride)) as f32
+        })
     }
 
     /// The panels inside `area` of the image, as rectangles in image pixels, any order.
@@ -88,10 +111,10 @@ impl Edges {
         if depth >= MAX_DEPTH || out.len() >= MAX_PANELS {
             return;
         }
-        let rows = cuts(y0, y1, |y| self.across(y, x0, x1));
-        let columns = cuts(x0, x1, |x| self.along(x, y0, y1));
+        let rows = cuts(y0, y1, |y| self.across(y, x0, x1), |y| self.flat(x0, y, 1, 0, x1 - x0));
+        let columns = cuts(x0, x1, |x| self.along(x, y0, y1), |x| self.flat(x, y0, 0, 1, y1 - y0));
         // Split along the clearer boundaries first. The other direction gets its turn inside.
-        let best = |list: &[(usize, f32)]| list.iter().map(|c| c.1).fold(0.0f32, f32::max);
+        let best = |list: &[Cut]| list.iter().map(|c| c.share).fold(0.0f32, f32::max);
         let parts: Vec<Area> = if !rows.is_empty() && best(&rows) >= best(&columns) {
             spans(y0, y1, &rows).into_iter().map(|(a, b)| (x0, a, x1, b)).collect()
         } else if !columns.is_empty() {
@@ -100,40 +123,56 @@ impl Edges {
             return;
         };
         for part in parts {
-            out.push(part);
+            if part.2 - part.0 >= MIN_OFFERED && part.3 - part.1 >= MIN_OFFERED {
+                out.push(part);
+            }
             self.split(part, depth + 1, out);
         }
     }
 }
 
-/// Where to cut the range `from..to`: the positions where a new part starts, with how clear each
-/// boundary is. `cover(i)` says how much of line `i` differs from line `i + 1`.
-fn cuts(from: usize, to: usize, cover: impl Fn(usize) -> f32) -> Vec<(usize, f32)> {
+/// One boundary: the part before it ends at `end`, the part after it starts at `start`. A border
+/// line lies between the two and belongs to neither.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    end: usize,
+    start: usize,
+    share: f32,
+}
+
+/// The boundaries inside the range `from..to`. `cover(i)` says how much of line `i` differs from
+/// line `i + 1`; `flat(i)` says whether line `i` is mostly one colour.
+fn cuts(from: usize, to: usize, cover: impl Fn(usize) -> f32, flat: impl Fn(usize) -> bool) -> Vec<Cut> {
     if to - from < 2 * MIN {
         return Vec::new();
     }
-    // A border line shows as two changes next to each other: group them, cut after the first.
-    let mut groups: Vec<(usize, f32, usize)> = Vec::new();
+    // A border line shows as two changes next to each other: they are one boundary.
+    let mut groups: Vec<(usize, usize, f32)> = Vec::new();
     for i in from + 1..to - 1 {
         let share = cover(i);
         if share < COVER {
             continue;
         }
         match groups.last_mut() {
-            Some((_, best, last)) if i - *last <= 3 => {
-                *best = best.max(share);
+            Some((_, last, best)) if i - *last <= 3 => {
                 *last = i;
+                *best = best.max(share);
             }
-            _ => groups.push((i + 1, share, i)),
+            _ => groups.push((i, i, share)),
         }
     }
-    let mut out: Vec<(usize, f32)> = Vec::new();
+    let mut out: Vec<Cut> = Vec::new();
     let mut previous = from;
-    for (at, share, _) in groups {
-        if at - previous >= MIN && to - at >= MIN {
-            out.push((at, share));
-            previous = at;
+    for (first, last, share) in groups {
+        let cut = Cut { end: first + 1, start: last + 1, share };
+        if cut.end - previous < MIN || to - cut.start < MIN {
+            continue;
         }
+        if !(first..=last + 1).any(&flat) {
+            continue;
+        }
+        previous = cut.start;
+        out.push(cut);
     }
     if out.len() > MAX_CUTS {
         out.clear();
@@ -141,11 +180,15 @@ fn cuts(from: usize, to: usize, cover: impl Fn(usize) -> f32) -> Vec<(usize, f32
     out
 }
 
-fn spans(from: usize, to: usize, cuts: &[(usize, f32)]) -> Vec<(usize, usize)> {
-    let mut edges = vec![from];
-    edges.extend(cuts.iter().map(|c| c.0));
-    edges.push(to);
-    edges.windows(2).map(|pair| (pair[0], pair[1])).collect()
+fn spans(from: usize, to: usize, cuts: &[Cut]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = from;
+    for cut in cuts {
+        out.push((start, cut.end));
+        start = cut.start;
+    }
+    out.push((start, to));
+    out
 }
 
 #[cfg(test)]
@@ -183,10 +226,11 @@ mod tests {
     #[test]
     fn backgrounds_and_border_lines_split_a_window_into_nested_panels() {
         let panels = Edges::new(&layout()).panels(rect(0, 0, 600, 400));
-        for expected in [rect(0, 0, 600, 60), rect(0, 60, 600, 400), rect(0, 60, 150, 400), rect(150, 60, 600, 400)] {
+        // The header is too thin to offer. The border line belongs to neither side.
+        for expected in [rect(0, 60, 600, 400), rect(0, 60, 150, 400), rect(151, 60, 600, 400)] {
             assert!(panels.contains(&expected), "{expected:?} missing from {panels:?}");
         }
-        assert_eq!(panels.len(), 4);
+        assert_eq!(panels.len(), 3);
     }
 
     #[test]
@@ -202,6 +246,19 @@ mod tests {
             fill(&mut image, (0, line, 400, line + 1), 90);
         }
         assert!(Edges::new(&image).panels(rect(0, 0, 400, 600)).is_empty());
+    }
+
+    #[test]
+    fn the_edge_of_busy_content_is_not_a_boundary() {
+        // Two halves of fine checks, shifted by one pixel: every pixel changes across the middle
+        // row, but neither side is a flat colour.
+        let mut image = RgbaImage::new(300, 300);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let on = (x + u32::from(y >= 150)) % 2 == 0;
+            let grey = if on { 200 } else { 20 };
+            *pixel = Rgba([grey, grey, grey, 255]);
+        }
+        assert!(Edges::new(&image).panels(rect(0, 0, 300, 300)).is_empty());
     }
 
     #[test]
