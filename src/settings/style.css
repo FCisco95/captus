@@ -1,202 +1,321 @@
-:root {
-  color-scheme: dark;
-  --bg: #16171a;
-  --panel: #1e2024;
-  --line: #2d3036;
-  --text: #e6e6e3;
-  --quiet: #9a9da3;
-  --accent: #7fb59a;
-  --warn: #e0a066;
-  font: 14px/1.45 "Segoe UI", -apple-system, system-ui, sans-serif;
+/* Settings: a list of sections on the left, one section at a time on the right. */
+@import "../shared/ui.css";
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
 }
 
 body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
+  font: var(--text-base) / 1.45 var(--font-ui);
+  color: var(--text-primary);
+  background: var(--bg-window);
   user-select: none;
 }
 
 #app {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.sidebar-version {
+  margin-top: auto;
+  padding: var(--space-3) 10px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* ---- The page ---- */
+.surface {
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  margin: var(--space-2) var(--space-2) var(--space-2) 0;
+  padding: var(--space-6) var(--space-5) var(--space-5);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  background: var(--bg-content);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.page {
   max-width: 640px;
   margin: 0 auto;
-  padding: 20px 20px 48px;
+}
+
+.page header {
+  margin: 0 0 var(--space-6);
 }
 
 h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 640;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
 }
 
-header p {
-  margin: 2px 0 18px;
-  color: var(--quiet);
+.page header p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
 }
 
-section {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin-bottom: 14px;
+.note {
+  margin: -12px 0 var(--space-6);
+  padding: 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 
-h2,
-h3 {
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--quiet);
+.note + .note {
+  margin-top: -16px;
 }
 
-h3 {
-  margin-top: 16px;
+/* ---- Searching: matching rows from every section, under its name ---- */
+.searching header {
+  margin-bottom: var(--space-3);
 }
 
-.row {
-  display: grid;
-  align-items: center;
-  gap: 10px;
-  margin: 6px 0;
+.searching header p,
+.searching .note {
+  display: none;
 }
 
-.shortcut {
-  grid-template-columns: 1fr 190px 92px 28px 130px;
+.searching h1 {
+  font-size: 18px;
 }
 
-.field {
-  grid-template-columns: 1fr 300px;
+.nothing {
+  margin: var(--space-8) 0;
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
-button,
-select,
-input[type="text"],
-input[type="number"] {
-  box-sizing: border-box;
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font: inherit;
+/* ---- Rows ---- */
+.set-control .input,
+.set-control .select-wrap {
+  width: 200px;
 }
 
-input[type="text"] {
-  user-select: text;
+.set-control input[type="number"] {
+  width: 96px;
+  font-variant-numeric: tabular-nums;
 }
 
-button {
+.unused .set-text {
+  opacity: 0.55;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 13px var(--space-4);
   cursor: pointer;
+  transition: background var(--duration-fast);
 }
 
-button:hover,
-select:hover {
-  border-color: #474b53;
+.choice:hover {
+  background: var(--bg-hover);
 }
 
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.choice:first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
-input:disabled {
-  opacity: 0.45;
+.choice b {
+  display: block;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
-.keys.recording {
-  border-color: var(--accent);
-  color: var(--accent);
-  font-size: 12px;
+.choice small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
 }
 
-.keys.mouse.empty {
-  color: var(--quiet);
+.identity {
+  justify-content: flex-start;
+}
+
+.identity img {
+  flex: none;
+}
+
+/* ---- Shortcut rows ---- */
+.shortcut .set-text {
+  flex-basis: 0;
+}
+
+.shortcut .set-control {
+  flex: none;
+}
+
+.keys {
+  width: 148px;
+  padding: 6px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom-width: 2px;
+}
+
+.keys.mouse {
+  width: 80px;
+}
+
+.keys.empty {
+  color: var(--text-tertiary);
+  font-weight: 500;
+  background: transparent;
   border-style: dashed;
+  border-bottom-width: 1px;
 }
 
-.off {
+.keys.recording,
+.keys.recording:hover:not(:disabled) {
+  color: var(--accent);
+  font-size: var(--text-xs);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+
+.turn-off {
+  width: 28px;
+  min-height: 34px;
   padding: 0;
-  color: var(--quiet);
+  font-weight: 400;
+}
+
+.turn-off.idle {
+  opacity: 0.3;
 }
 
 .state {
-  font-size: 12px;
-  color: var(--quiet);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
 }
 
-.state.active {
-  color: var(--accent);
+.state:not(:empty)::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--border-strong);
+  border-radius: 50%;
+}
+
+.state.active::before {
+  background: var(--accent);
 }
 
 .state.taken,
 .state.duplicate,
 .state.invalid,
+.state.unsupported,
 .state.failed {
-  color: var(--warn);
+  color: var(--warning);
 }
 
-.check {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  margin: 9px 0;
-  cursor: pointer;
+.state.taken::before,
+.state.duplicate::before,
+.state.invalid::before,
+.state.unsupported::before,
+.state.failed::before {
+  background: var(--warning);
 }
 
-.check input {
-  margin: 3px 0 0;
-  accent-color: var(--accent);
-}
-
-small,
-.note {
-  display: block;
-  color: var(--quiet);
-  font-size: 12px;
-}
-
-.note {
-  margin: 10px 0 0;
-}
-
-.message {
+/* ---- "Saved", or why not ---- */
+.toast {
   position: fixed;
-  right: 16px;
-  bottom: 14px;
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
+  right: 22px;
+  bottom: 18px;
+  max-width: min(420px, calc(100% - 44px));
+  padding: 7px 15px;
+  color: var(--success);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: var(--shadow-2);
   opacity: 0;
+  transform: translateY(4px);
   pointer-events: none;
-  transition: opacity 0.15s;
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
 }
 
-.message.shown {
+.toast.shown {
   opacity: 1;
+  transform: none;
 }
 
-.message.error {
-  border-color: var(--warn);
-  color: var(--warn);
+.toast.error {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
+/* ---- Narrow window ---- */
 @media (max-width: 600px) {
-  .shortcut {
-    grid-template-columns: 1fr 150px 84px 28px;
+  #app {
+    grid-template-columns: 156px minmax(0, 1fr);
   }
 
-  .shortcut .state {
-    grid-column: 2 / -1;
+  .sidebar {
+    padding-inline: 6px;
   }
 
-  .field {
-    grid-template-columns: 1fr;
-    gap: 2px;
+  .sidebar-item {
+    gap: 8px;
+    padding-inline: 8px;
+    font-size: var(--text-sm);
+  }
+
+  .surface {
+    padding: var(--space-5) var(--space-3) var(--space-4);
+  }
+}
+
+/* Rows wrap by the width of the page, not of the window: the list takes some of it. */
+@container (max-width: 420px) {
+  .set-row:not(.identity):not(:has(.switch)) {
+    flex-wrap: wrap;
+  }
+
+  .set-row:not(.identity):not(:has(.switch)) .set-text {
+    flex-basis: 100%;
+  }
+
+  .set-row:not(:has(.switch)) .set-control {
+    justify-content: flex-start;
+    flex: 1 1 100%;
+  }
+
+  .set-control .input:not([type="number"]),
+  .set-control .select-wrap {
+    width: 100%;
+  }
+
+  .shortcut .keys:not(.mouse) {
+    width: auto;
+    flex: 1 1 0;
+    min-width: 0;
   }
 }

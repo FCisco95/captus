@@ -150,7 +150,7 @@ fn build_settings(app: &AppHandle) -> anyhow::Result<()> {
         .center()
         .focused(true)
         .theme(Some(Theme::Dark))
-        .background_color(Color(22, 23, 26, 255))
+        .background_color(Color(5, 8, 7, 255))
         .build()?;
     let app = app.clone();
     window.on_window_event(move |event| {

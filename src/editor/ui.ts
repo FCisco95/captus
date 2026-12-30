@@ -48,16 +48,16 @@ const find = <T extends Element>(selector: string) => document.querySelector(sel
 export function buildShell(root: HTMLElement) {
   root.innerHTML = `
     <header class="toolbar">
-      <div class="group">${TOOLS.map((t) =>
+      <div class="group" role="group" aria-label="Tools">${TOOLS.map((t) =>
         button(`data-tool="${t.tool}"`, `${t.label} (${t.key.toUpperCase()})`, svg(t.icon)),
       ).join("")}</div>
-      <div class="group">${COLORS.map((c, i) =>
+      <div class="group" role="group" aria-label="Color">${COLORS.map((c, i) =>
         button(`data-color="${c.value}" style="--c:${c.value}"`, `${c.name} (${i + 1})`, "", "swatch"),
       ).join("")}</div>
-      <div class="group">${SIZES.map((s, i) =>
+      <div class="group" role="group" aria-label="Size">${SIZES.map((s, i) =>
         button(`data-size="${i}"`, `Size ${s.name} ([ and ])`, `<i class="dot" style="--d:${4 + i * 3}px"></i>`, "size"),
       ).join("")}</div>
-      <div class="group">
+      <div class="group" role="group" aria-label="History">
         ${button('data-action="undo"', "Undo (Ctrl+Z)", svg('<path d="M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 0 10"/>'))}
         ${button('data-action="redo"', "Redo (Ctrl+Shift+Z)", svg('<path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10"/>'))}
       </div>

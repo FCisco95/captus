@@ -1,0 +1,471 @@
+/* Shared look for every Captus window: tokens and controls. Same family as the owner's other app.
+   Each window's stylesheet imports this first. The overlay does not. Dark only: Rust opens the
+   windows with the dark theme. */
+
+:root {
+  color-scheme: dark;
+
+  --bg-window: #050807;
+  --bg-content: #0a0f0c;
+  --bg-card: #111814;
+  --bg-raised: #1a231d;
+  --bg-inset: #0c120f;
+  --bg-hover: rgba(238, 243, 236, 0.06);
+  --bg-active: rgba(238, 243, 236, 0.1);
+  --text-primary: #eef3ec;
+  --text-secondary: #b4c2b8;
+  --text-tertiary: #93a398;
+  --border: rgba(238, 243, 236, 0.11);
+  --border-strong: rgba(238, 243, 236, 0.21);
+  --accent: #2cc894;
+  --accent-hover: #4bd6a8;
+  --accent-press: #1db584;
+  --accent-text: #04140d;
+  --accent-soft: #10291f;
+  --accent-soft-strong: #1c4635;
+  --danger: #ff8d84;
+  --success: #2cc894;
+  --warning: #f0b357;
+  --focus-ring: 0 0 0 2px var(--bg-content), 0 0 0 4px var(--accent);
+  --shadow-1: none; /* Windows favours 1px strokes over shadows. */
+  --shadow-2: 0 24px 70px -16px rgba(0, 0, 0, 0.85);
+  --backdrop: rgba(0, 0, 0, 0.62);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --radius-sm: 6px; /* controls */
+  --radius-md: 8px; /* cards */
+  --radius-lg: 10px; /* surfaces */
+  --radius-pill: 999px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 15px;
+  --text-xl: 26px;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Only WebKit (the macOS webview) knows this font keyword: rounder corners there. */
+@supports (font: -apple-system-body) {
+  :root {
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 18px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background: var(--accent-soft-strong);
+  color: var(--text-primary);
+}
+
+/* ---- Buttons ---- */
+.btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast),
+    color var(--duration-fast),
+    transform 80ms;
+}
+
+.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-raised));
+  border-color: var(--text-tertiary);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-quiet {
+  color: var(--text-secondary);
+  background: transparent;
+  border-color: transparent;
+}
+
+.btn-quiet:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+/* ---- Toggle switch: a checkbox, drawn as a switch ---- */
+input.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  background: var(--bg-active);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition:
+    background var(--duration-base) var(--ease-out),
+    border-color var(--duration-base);
+}
+
+input.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  background: var(--text-tertiary);
+  border-radius: 50%;
+  transition:
+    transform var(--duration-base) var(--ease-out),
+    background var(--duration-base);
+}
+
+input.switch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input.switch:checked::before {
+  background: var(--accent-text);
+  transform: translateX(16px);
+}
+
+/* ---- One of a few ---- */
+input.radio {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  background: var(--bg-raised);
+  border: 1.5px solid var(--text-tertiary);
+  border-radius: 50%;
+  cursor: pointer;
+  transition:
+    border-width var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast);
+}
+
+input.radio:checked {
+  background: var(--accent-text);
+  border: 5.5px solid var(--accent);
+}
+
+/* ---- Text fields and selects ---- */
+.input,
+.select-wrap select {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  font: inherit;
+  font-size: var(--text-base);
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  outline: none;
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.input {
+  user-select: text;
+  caret-color: var(--accent);
+}
+
+.input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+.input:hover:not(:disabled),
+.select-wrap select:hover {
+  border-color: var(--text-tertiary);
+}
+
+.input:focus,
+.select-wrap select:focus-visible {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.input:disabled {
+  opacity: 0.45;
+}
+
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.select-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.select-wrap option {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.select-wrap svg {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+/* ---- Section cards and setting rows ---- */
+.card-group {
+  margin: 0 0 var(--space-6);
+}
+
+.card-group h2 {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 620;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.group-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  min-height: 58px;
+  padding: var(--space-3) var(--space-4);
+}
+
+/* A line between visible rows only, so rows hidden by the search leave none behind. */
+.group-card > :not([hidden]) ~ :not([hidden]) {
+  border-top: 1px solid var(--border);
+}
+
+.set-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.set-name {
+  display: block;
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.set-text p {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.set-control {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* ---- Sidebar ---- */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.sidebar-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0 10px;
+  color: var(--text-tertiary);
+  background: var(--bg-content);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: text;
+}
+
+.sidebar-search:hover {
+  border-color: var(--border-strong);
+}
+
+.sidebar-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.sidebar-search input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  user-select: text;
+  caret-color: var(--accent);
+}
+
+.sidebar-search input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.sidebar-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: 560;
+  line-height: 1.3;
+  text-align: left;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.sidebar-item:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.sidebar-item[aria-current] {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.icon svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sidebar-item[aria-current] .icon {
+  color: var(--accent);
+}
+
+/* ---- Keyboard focus: one ring everywhere ---- */
+.btn:focus-visible,
+input.switch:focus-visible,
+input.radio:focus-visible,
+.sidebar-item:focus-visible {
+  outline: 2px solid transparent; /* stays visible in forced colours */
+  box-shadow: var(--focus-ring);
+}
+
+@media (forced-colors: active) {
+  input.switch,
+  input.radio {
+    appearance: auto;
+    -webkit-appearance: auto;
+  }
+
+  input.switch::before {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -1,8 +1,10 @@
 // The settings window. Every change is saved at once. Owner: the shell builder.
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { configGet, configSet } from "../shared/api";
 import { isMac, label, record } from "./keys";
+import appIcon from "../../src-tauri/icons/64x64.png";
 import "./style.css";
 
 type ShortcutName = "region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll";
@@ -31,7 +33,7 @@ interface Status {
 }
 
 const STATES: Record<Status["state"], string> = {
-  off: "",
+  off: "Off",
   active: "Active",
   taken: "In use by another app",
   duplicate: "Same as another shortcut",
@@ -60,7 +62,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-const message = el("div", { className: "message", role: "status" });
+const message = el("div", { className: "toast", role: "status" });
 let messageTimer = 0;
 function say(text: string, error = false) {
   message.textContent = text;
@@ -181,13 +183,36 @@ window.addEventListener("mouseup", noNavigation, true);
 window.addEventListener("auxclick", noNavigation, true);
 
 // ---- controls ----
+// Every setting is a row with data-label: the search box matches on it.
+
+let ids = 0;
+const nextId = () => `setting-${++ids}`;
+
+/** The name and a short hint on the left, the control on the right. */
+function row(title: string, hint: string | Node, controls: Node[], forId = "", kind = "") {
+  const name = forId
+    ? el("label", { className: "set-name", htmlFor: forId }, title)
+    : el("span", { className: "set-name" }, title);
+  const node = el(
+    "div",
+    { className: `set-row ${kind}` },
+    el("div", { className: "set-text" }, name, el("p", {}, hint)),
+    el("div", { className: "set-control" }, ...controls),
+  );
+  node.dataset.label = title;
+  return node;
+}
 
 function shortcutRow(name: ShortcutName, title: string) {
-  const keys = el("button", { className: "keys", type: "button", title: "Click, then press keys or a mouse button" });
-  const mouse = el("button", { className: "keys mouse", type: "button", title: "Click, then press a mouse side button" });
+  const keys = el("button", { className: "btn keys", type: "button", title: "Click, then press keys or a mouse button" });
+  const mouse = el("button", { className: "btn keys mouse", type: "button", title: "Click, then press a mouse side button" });
   keys.addEventListener("click", () => void startRecording(name));
   mouse.addEventListener("click", () => void startRecording(name));
-  const off = el("button", { className: "off", type: "button", title: "Turn off", ariaLabel: `Turn off ${title}` }, "✕");
+  const off = el(
+    "button",
+    { className: "btn btn-quiet turn-off", type: "button", title: "Turn off", ariaLabel: `Turn off ${title}` },
+    "✕",
+  );
   off.addEventListener("click", () =>
     void save((c) => {
       c.hotkeys[name] = "";
@@ -200,29 +225,35 @@ function shortcutRow(name: ShortcutName, title: string) {
   statusCells.set(name, state);
   painters.push((c) => {
     if (recording !== name) keys.textContent = label(c.hotkeys[name]);
+    keys.classList.toggle("empty", !c.hotkeys[name]);
     const button = c.hotkeys[mouseOf(name)];
     mouse.textContent = MOUSE_LABELS[button] ?? "+ Mouse";
     mouse.classList.toggle("empty", !button);
+    // Dimmed, not disabled: a disabled button would swallow a side button while recording.
+    off.classList.toggle("idle", !button && !c.hotkeys[name]);
   });
-  return el("div", { className: "row shortcut" }, el("span", {}, title), keys, mouse, off, state);
+  return row(title, state, [keys, mouse, off], "", "shortcut");
 }
 
-function checkbox(title: string, get: (c: Config) => boolean, set: (c: Config, on: boolean) => void, hint = "") {
-  const box = el("input", { type: "checkbox" });
+function toggle(title: string, hint: string, get: (c: Config) => boolean, set: (c: Config, on: boolean) => void) {
+  const box = el("input", { type: "checkbox", className: "switch", id: nextId() });
+  box.setAttribute("role", "switch");
   box.addEventListener("change", () => {
     const on = box.checked;
     void save((c) => set(c, on));
   });
   painters.push((c) => (box.checked = get(c)));
-  return el("label", { className: "check" }, box, el("span", {}, title, el("small", {}, hint)));
+  return row(title, hint, [box], box.id);
 }
 
 function field(
   title: string,
+  hint: string,
   input: HTMLInputElement | HTMLSelectElement,
   get: (c: Config) => string,
   set: (c: Config, value: string) => void,
 ) {
+  input.id = nextId();
   input.addEventListener("change", () => {
     const value = input.value.trim();
     void save((c) => set(c, value));
@@ -231,127 +262,321 @@ function field(
     // Do not overwrite what is being typed.
     if (document.activeElement !== input) input.value = get(c);
   });
-  return el("label", { className: "row field" }, el("span", {}, title), input);
+  let control: HTMLElement = input;
+  if (input instanceof HTMLSelectElement) {
+    control = el("span", { className: "select-wrap" }, input);
+    control.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>');
+  }
+  return row(title, hint, [control], input.id);
 }
 
 const select = (options: [string, string][]) =>
   el("select", {}, ...options.map(([value, text]) => el("option", { value }, text)));
 
-const folder = (placeholder: string) => el("input", { type: "text", placeholder, spellcheck: false });
+const folder = (placeholder: string) => el("input", { type: "text", className: "input", placeholder, spellcheck: false });
 
 function pasteMode(mode: Config["paste"]["mode"], title: string, hint: string) {
-  const radio = el("input", { type: "radio", name: "mode", value: mode });
+  const radio = el("input", { type: "radio", className: "radio", name: "mode", value: mode });
   radio.addEventListener("change", () => void save((c) => (c.paste.mode = mode)));
   painters.push((c) => (radio.checked = c.paste.mode === mode));
-  return el("label", { className: "check" }, radio, el("span", {}, title, el("small", {}, hint)));
+  const node = el("label", { className: "choice" }, radio, el("span", {}, el("b", {}, title), el("small", {}, hint)));
+  node.dataset.label = title;
+  return node;
 }
 
-const section = (title: string, ...children: (Node | string)[]) =>
-  el("section", {}, el("h2", {}, title), ...children);
+/** A card of rows, with an optional heading outside it. */
+const group = (title: string, ...rows: Node[]) =>
+  el("section", { className: "card-group" }, ...(title ? [el("h2", {}, title)] : []), el("div", { className: "group-card" }, ...rows));
 
-const delay = el("input", { type: "number", min: "0", max: "5000", step: "50" });
-painters.push((c) => (delay.disabled = c.paste.mode !== "sequence"));
+const note = (text: string) => el("p", { className: "note" }, text);
+
+const delay = el("input", { type: "number", className: "input", min: "0", max: "5000", step: "50" });
+const delayRow = field(
+  "Delay between pastes (ms)",
+  "Only for one after another.",
+  delay,
+  (c) => String(c.paste.sequence_delay_ms),
+  (c, value) => {
+    c.paste.sequence_delay_ms = Math.min(5000, Math.max(0, Math.round(Number(value) || 0)));
+  },
+);
+painters.push((c) => {
+  delay.disabled = c.paste.mode !== "sequence";
+  delayRow.classList.toggle("unused", delay.disabled);
+});
+
+// ---- About ----
+
+const versionText = el("p", {}, "Version");
+const versionFoot = el("span", { className: "sidebar-version" });
+void getVersion().then((version) => {
+  versionText.textContent = `Version ${version}`;
+  versionFoot.textContent = `v${version}`;
+});
+
+const identity = el(
+  "div",
+  { className: "set-row identity" },
+  el("img", { src: appIcon, alt: "", width: 40, height: 40 }),
+  el("div", { className: "set-text" }, el("span", { className: "set-name" }, "Captus"), versionText),
+);
+identity.dataset.label = "Captus version";
+
+const privacy = el(
+  "div",
+  { className: "set-row" },
+  el(
+    "div",
+    { className: "set-text" },
+    el("span", { className: "set-name" }, "Privacy"),
+    el("p", {}, "Screenshots never leave this computer."),
+  ),
+);
+privacy.dataset.label = "Privacy";
+
+// ---- pages ----
+
+const paste = isMac() ? "Cmd+V" : "Ctrl+V";
+
+const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
+  {
+    title: "General",
+    sub: "What happens right after you take a screenshot.",
+    icon: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
+    body: [
+      group(
+        "After a capture",
+        toggle("Copy to clipboard", "Paste each new shot right away.", (c) => c.after_capture.copy, (c, on) => (c.after_capture.copy = on)),
+        toggle("Open the editor", "Draw, blur and crop right after a capture.", (c) => c.after_capture.open_editor, (c, on) => (c.after_capture.open_editor = on)),
+        field(
+          "Save folder",
+          "Also save each shot here as a PNG.",
+          folder("Empty: not saved to disk"),
+          (c) => c.after_capture.save_dir,
+          (c, value) => (c.after_capture.save_dir = value),
+        ),
+      ),
+    ],
+  },
+  {
+    title: "Shortcuts",
+    sub: "Keys and mouse side buttons for each action.",
+    icon: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/>',
+    body: [
+      group(
+        "",
+        shortcutRow("region", "Capture region"),
+        shortcutRow("fullscreen", "Capture full screen"),
+        shortcutRow("text", "Capture text"),
+        shortcutRow("scroll", "Scrolling capture"),
+        shortcutRow("record", "Record or stop"),
+        shortcutRow("paste_queue", "Paste queue"),
+        shortcutRow("clear_queue", "Clear queue"),
+      ),
+      note(
+        "Click a field, then press keys or a mouse side button. Esc cancels. If your mouse software turns a button into a keystroke, that keystroke is recorded instead.",
+      ),
+      ...(isMac()
+        ? []
+        : [note("To use Print Screen, first turn off “Use the Print screen key to open screen capture” in Windows keyboard settings.")]),
+    ],
+  },
+  {
+    title: "Capture",
+    sub: "How you pick what to capture.",
+    icon: '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/>',
+    body: [
+      group(
+        "",
+        toggle(
+          "Detect windows and panels under the pointer",
+          "Click to take one. The mouse wheel steps out to what holds it.",
+          (c) => c.capture.detect_windows,
+          (c, on) => (c.capture.detect_windows = on),
+        ),
+        toggle(
+          "Find panels inside flat windows (experimental)",
+          "Reads panels from the picture, inside a virtual machine or a web page. It also splits ordinary windows, so a click may take only a part.",
+          (c) => c.capture.pixel_panels,
+          (c, on) => (c.capture.pixel_panels = on),
+        ),
+        toggle("Show the magnifier", "A zoomed view beside the pointer, for exact edges.", (c) => c.capture.magnifier, (c, on) => (c.capture.magnifier = on)),
+      ),
+    ],
+  },
+  {
+    title: "Queue and paste",
+    sub: "Where shots wait, and how they reach other apps.",
+    icon: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/>',
+    body: [
+      group(
+        "Queue",
+        toggle(
+          "Queue on normal paste",
+          `Your own ${paste} pastes every shot since the last paste, then the queue empties. Off: it pastes the last shot only.`,
+          (c) => c.paste.auto_queue,
+          (c, on) => (c.paste.auto_queue = on),
+        ),
+        field(
+          "Queue on screen",
+          "The small panel with the waiting shots.",
+          select([["full", "Thumbnails"], ["mini", "Only the count"], ["hidden", "Hidden"]]),
+          (c) => c.paste.pill,
+          (c, value) => (c.paste.pill = value as Config["paste"]["pill"]),
+        ),
+        toggle("Clear the queue after pasting", "The paste shortcut starts a new batch.", (c) => c.paste.clear_after, (c, on) => (c.paste.clear_after = on)),
+        toggle(
+          "Collect images copied by other apps",
+          "Anything another app copies as an image joins the queue.",
+          (c) => c.paste.watch_clipboard,
+          (c, on) => (c.paste.watch_clipboard = on),
+        ),
+      ),
+      group(
+        "How several shots are pasted",
+        pasteMode("files", "All files at once", "For chat apps and AI tools that take attachments: one paste adds every shot."),
+        pasteMode("sequence", "One after another", "For apps that take one image per paste. Raise the delay if some go missing."),
+        pasteMode("stitched", "One stitched image", "For places that accept a single picture: all shots joined top to bottom."),
+        delayRow,
+      ),
+    ],
+  },
+  {
+    title: "Scrolling capture",
+    sub: "One tall picture of a page that does not fit on screen.",
+    icon: '<path d="M12 3v13M7 12l5 5 5-5M5 21h14"/>',
+    body: [
+      group(
+        "",
+        toggle(
+          "Cut scrolling captures into readable pieces",
+          "Chat apps and AI tools shrink a very tall picture until the text cannot be read. Pieces stay sharp and paste together.",
+          (c) => c.capture.split_tall,
+          (c, on) => (c.capture.split_tall = on),
+        ),
+      ),
+      note("Start it with its shortcut or from the tray menu, then pick an area. Captus turns the mouse wheel and joins what passes by. Esc ends it."),
+    ],
+  },
+  {
+    title: "Recording",
+    sub: "Record part of the screen as a video or a GIF.",
+    icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/>',
+    body: [
+      group(
+        "",
+        field(
+          "Frames per second",
+          "Higher is smoother and makes bigger files.",
+          select([["10", "10"], ["15", "15"], ["24", "24"], ["30", "30"], ["60", "60"]]),
+          (c) => String(c.recording.fps),
+          (c, value) => (c.recording.fps = Number(value)),
+        ),
+        field(
+          "Format",
+          "MP4 for video, GIF for a short loop.",
+          select([["mp4", "MP4 video"], ["gif", "GIF"]]),
+          (c) => c.recording.format,
+          (c, value) => (c.recording.format = value),
+        ),
+        field(
+          "Folder",
+          "Where recordings are saved.",
+          folder("Empty: your Videos folder"),
+          (c) => c.recording.save_dir,
+          (c, value) => (c.recording.save_dir = value),
+        ),
+      ),
+      note("Recording needs ffmpeg installed on this computer."),
+    ],
+  },
+  {
+    title: "About",
+    sub: "Which Captus this is.",
+    icon: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    body: [group("", identity, privacy)],
+  },
+];
+
+// ---- navigation and search ----
+
+function icon(body: string) {
+  const node = el("span", { className: "icon" });
+  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+  return node;
+}
+
+let current = 0;
+const search = el("input", { type: "search", placeholder: "Search", ariaLabel: "Search settings", spellcheck: false });
+const nothing = el("p", { className: "nothing", hidden: true, role: "status" });
+
+const pages = PAGES.map((page, index) => {
+  const tab = el("button", { className: "sidebar-item", type: "button" }, icon(page.icon), el("span", {}, page.title));
+  tab.addEventListener("click", () => {
+    current = index;
+    search.value = "";
+    showPages();
+  });
+  const node = el(
+    "section",
+    { className: "page" },
+    el("header", {}, el("h1", {}, page.title), el("p", {}, page.sub)),
+    ...page.body,
+  );
+  return { tab, node };
+});
+
+const surface = el("main", { className: "surface" }, ...pages.map((p) => p.node), nothing);
+
+/** One section at a time; while searching, every row whose label matches. */
+function showPages() {
+  const query = search.value.trim().toLowerCase();
+  surface.classList.toggle("searching", query !== "");
+  let found = 0;
+  pages.forEach(({ tab, node }, index) => {
+    let inPage = 0;
+    for (const card of node.querySelectorAll<HTMLElement>(".card-group")) {
+      const heading = card.querySelector("h2")?.textContent ?? "";
+      let inCard = 0;
+      for (const item of card.querySelectorAll<HTMLElement>("[data-label]")) {
+        item.hidden = !`${item.dataset.label} ${heading}`.toLowerCase().includes(query);
+        if (!item.hidden) inCard++;
+      }
+      card.hidden = inCard === 0;
+      inPage += inCard;
+    }
+    node.hidden = query ? inPage === 0 : index !== current;
+    if (!query && index === current) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+    found += inPage;
+  });
+  nothing.hidden = !query || found > 0;
+  nothing.textContent = `No settings match “${search.value.trim()}”`;
+  surface.scrollTop = 0;
+}
+
+search.addEventListener("input", showPages);
+search.addEventListener("keydown", (event) => {
+  // While a shortcut is being recorded the key belongs to the recorder.
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  search.value = "";
+  showPages();
+});
+
+const magnifier = '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>';
 
 document.getElementById("app")!.append(
-  el("header", {}, el("h1", {}, "Captus"), el("p", {}, "Changes save as you make them.")),
-  section(
-    "Shortcuts",
-    shortcutRow("region", "Capture region"),
-    shortcutRow("fullscreen", "Capture full screen"),
-    shortcutRow("text", "Capture text"),
-    shortcutRow("scroll", "Scrolling capture"),
-    shortcutRow("record", "Record or stop"),
-    shortcutRow("paste_queue", "Paste queue"),
-    shortcutRow("clear_queue", "Clear queue"),
-    el(
-      "p",
-      { className: "note" },
-      "Click a field and press what you want: keys, or a mouse side button. If your mouse software turns a button into a keystroke, that keystroke is recorded instead." +
-        (isMac()
-          ? ""
-          : " To use Print Screen, first turn off “Use the Print screen key to open screen capture” in Windows keyboard settings."),
-    ),
+  el(
+    "nav",
+    { className: "sidebar", ariaLabel: "Settings sections" },
+    el("label", { className: "sidebar-search" }, icon(magnifier), search),
+    ...pages.map((p) => p.tab),
+    versionFoot,
   ),
-  section(
-    "After capture",
-    checkbox("Copy to clipboard", (c) => c.after_capture.copy, (c, on) => (c.after_capture.copy = on)),
-    checkbox("Open the editor", (c) => c.after_capture.open_editor, (c, on) => (c.after_capture.open_editor = on)),
-    field(
-      "Save folder",
-      folder("Empty: shots are not saved to disk"),
-      (c) => c.after_capture.save_dir,
-      (c, value) => (c.after_capture.save_dir = value),
-    ),
-  ),
-  section(
-    "Paste",
-    checkbox(
-      "Queue on normal paste",
-      (c) => c.paste.auto_queue,
-      (c, on) => (c.paste.auto_queue = on),
-      "On: your own Ctrl+V pastes every shot taken since the last paste, then the queue empties. Off: Ctrl+V pastes the last shot only.",
-    ),
-    field(
-      "Queue on screen",
-      select([["full", "Thumbnails"], ["mini", "Only the count"], ["hidden", "Hidden"]]),
-      (c) => c.paste.pill,
-      (c, value) => (c.paste.pill = value as Config["paste"]["pill"]),
-    ),
-    el("h3", {}, "How several shots are pasted"),
-    pasteMode("files", "All files at once", "For chat apps and AI tools that take attachments: one paste adds every shot."),
-    pasteMode("sequence", "One after another", "For apps that take one image per paste. Raise the delay if some go missing."),
-    pasteMode("stitched", "One stitched image", "For places that accept a single picture: all shots joined top to bottom."),
-    field("Delay between pastes (ms)", delay, (c) => String(c.paste.sequence_delay_ms), (c, value) => {
-      c.paste.sequence_delay_ms = Math.min(5000, Math.max(0, Math.round(Number(value) || 0)));
-    }),
-    checkbox("Clear the queue after pasting", (c) => c.paste.clear_after, (c, on) => (c.paste.clear_after = on)),
-    checkbox(
-      "Collect images copied by other apps",
-      (c) => c.paste.watch_clipboard,
-      (c, on) => (c.paste.watch_clipboard = on),
-      "Anything another app copies as an image joins the queue.",
-    ),
-  ),
-  section(
-    "Capture",
-    checkbox("Detect windows and panels under the pointer", (c) => c.capture.detect_windows, (c, on) => (c.capture.detect_windows = on)),
-    checkbox(
-      "Find panels inside flat windows (experimental)",
-      (c) => c.capture.pixel_panels,
-      (c, on) => (c.capture.pixel_panels = on),
-      "Splits a virtual machine or a browser page into panels from the picture. It also splits ordinary windows, so a click may select a part instead of the whole window.",
-    ),
-    checkbox(
-      "Cut scrolling captures into readable pieces",
-      (c) => c.capture.split_tall,
-      (c, on) => (c.capture.split_tall = on),
-      "A very tall picture gets shrunk by chat apps and AI tools until the text cannot be read. Pieces stay sharp and paste together.",
-    ),
-    checkbox("Show the magnifier", (c) => c.capture.magnifier, (c, on) => (c.capture.magnifier = on)),
-  ),
-  section(
-    "Recording",
-    field(
-      "Frames per second",
-      select([["10", "10"], ["15", "15"], ["24", "24"], ["30", "30"], ["60", "60"]]),
-      (c) => String(c.recording.fps),
-      (c, value) => (c.recording.fps = Number(value)),
-    ),
-    field(
-      "Format",
-      select([["mp4", "MP4 video"], ["gif", "GIF"]]),
-      (c) => c.recording.format,
-      (c, value) => (c.recording.format = value),
-    ),
-    field(
-      "Folder",
-      folder("Empty: your Videos folder"),
-      (c) => c.recording.save_dir,
-      (c, value) => (c.recording.save_dir = value),
-    ),
-  ),
+  surface,
   message,
 );
+showPages();
 
 void listen("config-changed", () => void refresh());
 refresh().catch((e) => say(String(e), true));
