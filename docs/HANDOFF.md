@@ -24,9 +24,17 @@ Default shortcuts: region Ctrl+Alt+A (and mouse 5), full screen Ctrl+Alt+F, past
 - Recording a full 3440x1440 screen ran at about 14 frames per second (gdigrab limit); 1080p held 30.
 - macOS: never compiled. The Mac code is written to the same contracts and is untested.
 
+## Confirmed by the owner by hand (2026-12-30)
+
+- Mouse 4 as the region trigger, recorded in Settings (any action can take keys or a side button).
+- The overlay with the moving dashed border and guide lines.
+- Queue on normal paste: three captures, one Ctrl+V into Claude Code in Orca, all three landed and the queue emptied. The three arrived as 02, 01, 03, so the order inside one paste is not yet proven.
+
+Added the same day: queue on normal paste (`paste.auto_queue`, a keyboard hook that only looks for the paste shortcut), pill views full, count only and hidden (`paste.pill`), tray switches for both.
+
 ## Next step
 
-Owner hands-on round on the Windows PC: capture six regions, paste them into the apps used most, note which paste mode works where. Fix what that finds. Then compile on the Mac.
+Check the order of shots inside one paste. Then the owner's next wishes, then compile on the Mac.
 
 ## Open questions
 
