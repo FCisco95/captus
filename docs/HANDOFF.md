@@ -4,13 +4,32 @@ Updated 2026-12-30 on main.
 
 ## State
 
-Skeleton only: Tauri 2 app compiles, every module is a stub with its contract in place (`docs/ARCHITECTURE.md`). Five parallel builders are filling in capture and overlay, queue and paste, editor, shell (tray, shortcuts, settings), recording and text reading.
+First working build on Windows, made in one day by five parallel builders on the contracts in `docs/ARCHITECTURE.md`. `npm run build`, `cargo check` and `cargo test --lib` pass (41 tests, 4 ignored). The release exe builds with `npm run tauri build -- --no-bundle` and lands in `src-tauri/target/release/captus.exe`. No installer, no signing, no release.
+
+Built:
+- Region overlay: frozen screen, window or panel under the pointer, drag a region, magnifier, release confirms (hold Shift on release to adjust). Full screen and "last region" exist.
+- Queue: every capture joins it; one shortcut pastes all. Three modes (file list, one after another, one stitched image). A small pill shows the queue and never takes focus.
+- Editor: arrows, shapes, pen, highlighter, text, numbered steps, blur, pixelate, crop, undo. Enter saves back into the queue.
+- Tray, settings window, global shortcuts, mouse 4 and 5 through a low-level hook.
+- Recording a rectangle to MP4 or GIF through ffmpeg on PATH, with a stop bar kept out of the picture.
+- Text reading with the recogniser built into Windows, on this computer only.
+
+Default shortcuts: region Ctrl+Alt+A (and mouse 5), full screen Ctrl+Alt+F, paste queue Ctrl+Alt+V, clear queue Ctrl+Alt+X, record Ctrl+Alt+R, capture text Ctrl+Alt+T.
+
+## Checked only by scripts, not by hand
+
+- Overlay on one 3440x1440 screen at 100% scale. Two screens and mixed scaling: only the crop maths is tested.
+- Pasting a queue into a real app (Claude desktop, a browser, a terminal). Windows Terminal takes one file from a file list, so terminals get paths as text or Alt+V.
+- Physical mouse 4 and 5, tray clicks, the editor inside the real app window.
+- Recording a full 3440x1440 screen ran at about 14 frames per second (gdigrab limit); 1080p held 30.
+- macOS: never compiled. The Mac code is written to the same contracts and is untested.
 
 ## Next step
 
-Integrate the five areas, run the app on the Windows PC, capture and paste a queue by hand.
+Owner hands-on round on the Windows PC: capture six regions, paste them into the apps used most, note which paste mode works where. Fix what that finds. Then compile on the Mac.
 
 ## Open questions
 
-- Which way of pasting several images works in the apps the owner uses most (files, sequence, stitched).
-- macOS: nothing is tested there yet.
+- Which paste mode should be the default per app.
+- No shortcut is bound to "capture last region" yet.
+- Not built: scrolling capture, pin to screen, the "scroll and capture this app" helper, queue to the other computer, accounts, installer, updates.
