@@ -2,7 +2,7 @@
 // Showing, hiding and sizing the window happens in src-tauri/src/queue.rs.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { onQueueChanged, queueList, shotRemove, type ShotMeta } from "../shared/api";
+import { configGet, configSet, onQueueChanged, queueList, shotRemove, type ShotMeta } from "../shared/api";
 import "./pill.css";
 
 document.getElementById("app")!.innerHTML = `
@@ -12,22 +12,39 @@ document.getElementById("app")!.innerHTML = `
       <div class="actions">
         <button id="copy" title="Copy every shot, then paste by hand">Copy all</button>
         <button id="clear" title="Remove every shot">Clear</button>
+        <button id="mini" title="Show only the count" aria-label="Show only the count">&minus;</button>
       </div>
     </header>
     <ol class="shots"></ol>
+    <button id="count" title="Show the queue"></button>
   </main>`;
 
 const pill = document.querySelector<HTMLElement>(".pill")!;
 const status = document.querySelector<HTMLElement>(".status")!;
 const list = document.querySelector<HTMLOListElement>(".shots")!;
 
+const count = document.querySelector<HTMLButtonElement>("#count")!;
+
 const items = new Map<number, HTMLLIElement>();
+
+// ---- full or small. The window is sized in src-tauri/src/queue.rs from the same setting.
+type Paste = { pill: "full" | "mini" | "hidden" };
+async function setView(view: Paste["pill"]) {
+  const config = await configGet();
+  (config.paste as Paste).pill = view;
+  await configSet(config);
+}
+async function showView() {
+  const config = await configGet();
+  pill.classList.toggle("mini", (config.paste as Paste).pill === "mini");
+}
 let latest = 0;
 let noticeTimer: number | undefined;
 
 function showCount() {
   window.clearTimeout(noticeTimer);
   status.textContent = `${items.size} ${items.size === 1 ? "shot" : "shots"}`;
+  count.textContent = String(items.size);
   status.title = "";
   status.classList.remove("notice");
 }
@@ -94,6 +111,10 @@ function render(shots: ShotMeta[]) {
 
 document.getElementById("copy")!.addEventListener("click", () => void invoke("queue_copy_all"));
 document.getElementById("clear")!.addEventListener("click", () => void invoke("pill_clear"));
+document.getElementById("mini")!.addEventListener("click", () => void setView("mini"));
+count.addEventListener("click", () => void setView("full"));
+void listen("config-changed", () => void showView());
+void showView();
 
 // Anywhere that is not a button or a shot drags the pill.
 pill.addEventListener("pointerdown", (e) => {

@@ -289,13 +289,15 @@ mod input {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetClassNameW, GetForegroundWindow, GetMessageW, IsWindow, SetForegroundWindow,
+        CallNextHookEx, GetClassNameW, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, GetForegroundWindow, GetMessageW, IsWindow, SetForegroundWindow,
         SetWindowsHookExW, EVENT_SYSTEM_FOREGROUND, HC_ACTION, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL,
         WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     static PRESSED: OnceLock<Sender<Action>> = OnceLock::new();
+    static PASTED: OnceLock<Sender<()>> = OnceLock::new();
     static KEPT: AtomicU8 = AtomicU8::new(0);
     static LAST_APP: AtomicIsize = AtomicIsize::new(0);
 
@@ -303,12 +305,21 @@ mod input {
     pub fn start(app: &AppHandle) -> bool {
         static HOOKED: OnceLock<bool> = OnceLock::new();
         *HOOKED.get_or_init(|| {
+            let app_for_queue = app.clone();
             let app = app.clone();
             let (send, receive) = channel::<Action>();
             let _ = PRESSED.set(send);
             std::thread::spawn(move || {
                 for action in receive {
                     run(&app, action, || {});
+                }
+            });
+            let (pasted, pastes) = channel::<()>();
+            let _ = PASTED.set(pasted);
+            let queue_app = app_for_queue;
+            std::thread::spawn(move || {
+                for () in pastes {
+                    crate::queue::user_pasted(&queue_app);
                 }
             });
             let (ready, hooked) = channel();
@@ -322,6 +333,9 @@ mod input {
         let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_event), module, 0);
         if let Err(e) = &mouse {
             eprintln!("captus: mouse buttons not watched: {e}");
+        }
+        if let Err(e) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_event), module, 0) {
+            eprintln!("captus: pastes not noticed: {e}");
         }
         LAST_APP.store(GetForegroundWindow().0 as isize, Ordering::SeqCst);
         SetWinEventHook(
@@ -356,6 +370,28 @@ mod input {
                 }
                 if swallow {
                     return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    /// Runs for every key in the system. It looks for one thing, the user's own paste shortcut,
+    /// so the queue knows its shots were pasted. No key is stored, logged or changed.
+    unsafe extern "system" fn key_event(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let message = wparam.0 as u32;
+        if code == HC_ACTION as i32 && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+            let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            // 0x10 marks a key another program sent, such as Captus's own "Paste queue".
+            if key.flags.0 & 0x10 == 0 {
+                let down = |vk: i32| GetAsyncKeyState(vk) < 0;
+                let (shift, ctrl, alt) = (down(0x10), down(0x11), down(0x12));
+                // Ctrl+V and Ctrl+Shift+V, Alt+V (image paste in terminal tools), Shift+Insert.
+                let paste = (key.vkCode == 0x56 && (ctrl != alt)) || (key.vkCode == 0x2D && shift && !ctrl && !alt);
+                if paste {
+                    if let Some(send) = PASTED.get() {
+                        let _ = send.send(());
+                    }
                 }
             }
         }

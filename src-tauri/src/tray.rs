@@ -3,7 +3,8 @@
 
 use crate::hotkeys::{self, Action};
 use std::time::Duration;
-use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use crate::config::PillView;
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{AppHandle, Listener, Manager, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -26,8 +27,14 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let quit_item = item("quit", "Quit")?;
     let line_a = PredefinedMenuItem::separator(app)?;
     let line_b = PredefinedMenuItem::separator(app)?;
-    let items: [&dyn IsMenuItem<tauri::Wry>; 10] =
-        [&region, &fullscreen, &text, &record, &line_a, &paste, &clear, &line_b, &settings, &quit_item];
+    let line_c = PredefinedMenuItem::separator(app)?;
+    let now = crate::config::get(app).paste;
+    let auto = CheckMenuItem::with_id(app, "auto", "Queue on normal paste", true, now.auto_queue, None::<&str>)?;
+    let pill = CheckMenuItem::with_id(app, "pill", "Show the queue", true, now.pill != PillView::Hidden, None::<&str>)?;
+    let items: [&dyn IsMenuItem<tauri::Wry>; 13] = [
+        &region, &fullscreen, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
+        &quit_item,
+    ];
     let menu = Menu::with_items(app, &items)?;
 
     let mut tray = TrayIconBuilder::with_id(TRAY)
@@ -44,6 +51,17 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+
+    // The two switches follow the settings, wherever they were changed.
+    let handle = app.clone();
+    app.listen_any("config-changed", move |_| {
+        let (app, auto, pill) = (handle.clone(), auto.clone(), pill.clone());
+        let _ = handle.run_on_main_thread(move || {
+            let now = crate::config::get(&app).paste;
+            let _ = auto.set_checked(now.auto_queue);
+            let _ = pill.set_checked(now.pill != PillView::Hidden);
+        });
+    });
 
     let handle = app.clone();
     app.listen_any("queue-changed", move |_| {
@@ -83,6 +101,17 @@ fn on_menu(app: &AppHandle, id: &str) {
             std::thread::sleep(Duration::from_millis(150));
         }),
         "clear" => hotkeys::run(app, Action::ClearQueue, || {}),
+        "auto" | "pill" => {
+            let mut config = crate::config::get(app);
+            if id == "auto" {
+                config.paste.auto_queue = !config.paste.auto_queue;
+            } else {
+                config.paste.pill = if config.paste.pill == PillView::Hidden { PillView::Full } else { PillView::Hidden };
+            }
+            if let Err(e) = crate::config::set(app, config) {
+                eprintln!("captus: setting not saved: {e:#}");
+            }
+        }
         "settings" => {
             if let Err(e) = open_settings(app) {
                 eprintln!("captus: settings not opened: {e:#}");

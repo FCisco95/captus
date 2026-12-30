@@ -18,6 +18,8 @@ interface Config {
     clear_after: boolean;
     sequence_delay_ms: number;
     watch_clipboard: boolean;
+    auto_queue: boolean;
+    pill: "full" | "mini" | "hidden";
   };
   recording: { fps: number; format: string; save_dir: string };
   capture: { detect_windows: boolean; magnifier: boolean };
@@ -282,6 +284,19 @@ document.getElementById("app")!.append(
   ),
   section(
     "Paste",
+    checkbox(
+      "Queue on normal paste",
+      (c) => c.paste.auto_queue,
+      (c, on) => (c.paste.auto_queue = on),
+      "On: your own Ctrl+V pastes every shot taken since the last paste, then the queue empties. Off: Ctrl+V pastes the last shot only.",
+    ),
+    field(
+      "Queue on screen",
+      select([["full", "Thumbnails"], ["mini", "Only the count"], ["hidden", "Hidden"]]),
+      (c) => c.paste.pill,
+      (c, value) => (c.paste.pill = value as Config["paste"]["pill"]),
+    ),
+    el("h3", {}, "How several shots are pasted"),
     pasteMode("files", "All files at once", "For chat apps and AI tools that take attachments: one paste adds every shot."),
     pasteMode("sequence", "One after another", "For apps that take one image per paste. Raise the delay if some go missing."),
     pasteMode("stitched", "One stitched image", "For places that accept a single picture: all shots joined top to bottom."),

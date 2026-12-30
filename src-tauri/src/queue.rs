@@ -2,7 +2,7 @@
 //! other apps copy. Owner: the queue builder. Frontend: src/pill/ (pill.html), label `pill`.
 //! The list itself lives in `core::Store`.
 
-use crate::config::PasteMode;
+use crate::config::{PasteMode, PillView};
 use crate::core::{Origin, Shot};
 use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ const BORDER: f64 = 1.0;
 /// Room for the header's buttons, and for seven thumbnails before the row scrolls.
 const WIDTH: (f64, f64) = (268.0, 658.0);
 const SCREEN_MARGIN: f64 = 16.0;
+/// The pill showing only the number of shots.
+const MINI: (f64, f64) = (46.0, 30.0);
 
 /// White space between shots in a stitched image, in pixels.
 const STITCH_GAP: u32 = 16;
@@ -49,6 +51,15 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
             native::give_focus_back();
             show_or_hide(&app);
         });
+        let app = handle.clone();
+        std::thread::spawn(move || auto_copy(&app));
+    });
+    let handle = app.clone();
+    app.listen_any("config-changed", move |_| {
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || show_or_hide(&app));
+        let app = handle.clone();
+        std::thread::spawn(move || auto_copy(&app));
     });
     watch(app.clone());
     Ok(())
@@ -103,6 +114,69 @@ pub async fn pill_thumb(app: AppHandle, id: u64) -> Result<tauri::ipc::Response,
 #[tauri::command(async)]
 pub fn pill_drag(window: WebviewWindow) {
     native::drag(&window);
+}
+
+/// The clipboard state after the last automatic copy, and the shots that copy held.
+static AUTO: Mutex<(u32, Vec<u64>)> = Mutex::new((0, Vec::new()));
+
+/// With "queue on normal paste" on: keep the whole queue on the clipboard, so the user's own
+/// paste gives every shot. Runs after each change to the queue, one at a time and in order.
+fn auto_copy(app: &AppHandle) {
+    static COPYING: Mutex<()> = Mutex::new(());
+    let settings = crate::config::get(app).paste;
+    if !settings.auto_queue {
+        return;
+    }
+    let _copying = COPYING.lock().unwrap_or_else(|e| e.into_inner());
+    let shots = crate::core::store(app).all();
+    let mut auto = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+    let ids: Vec<u64> = shots.iter().map(|s| s.id).collect();
+    if shots.is_empty() || auto.1 == ids && auto.0 == crate::clipboard::sequence() {
+        if shots.is_empty() {
+            auto.1.clear();
+        }
+        return;
+    }
+    let copied = match (shots.as_slice(), settings.mode) {
+        ([one], _) => crate::clipboard::write_image(app, &one.image),
+        (_, PasteMode::Stitched) => crate::clipboard::write_image(app, &stitch(&shots)),
+        _ => {
+            wipe_temp();
+            write_temp(&temp_dir(), &shots).and_then(|files| crate::clipboard::write_files(app, &files))
+        }
+    };
+    match copied {
+        Ok(()) => *auto = (crate::clipboard::sequence(), ids),
+        Err(e) => {
+            log::warn!("queue not copied: {e:#}");
+            notice(app, &format!("Not copied: {e:#}"));
+        }
+    }
+}
+
+/// The user pressed their own paste shortcut. If the clipboard still holds the queue Captus put
+/// there, those shots are now pasted: drop them, so the next capture starts a new batch.
+pub fn user_pasted(app: &AppHandle) {
+    if !crate::config::get(app).paste.auto_queue {
+        return;
+    }
+    let ids = {
+        let mut auto = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+        if auto.1.is_empty() || auto.0 != crate::clipboard::sequence() {
+            return;
+        }
+        std::mem::take(&mut auto.1)
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // The app being pasted into reads the clipboard after this key press.
+        std::thread::sleep(Duration::from_millis(1500));
+        let store = crate::core::store(&app);
+        for id in ids {
+            store.remove(id);
+        }
+        crate::core::changed(&app);
+    });
 }
 
 /// Run one paste (or copy) on its own thread. A second request while one is running is dropped.
@@ -235,14 +309,17 @@ fn stitch(shots: &[Shot]) -> RgbaImage {
 }
 
 /// Logical size of the pill holding `count` shots.
-fn pill_size(count: usize) -> (f64, f64) {
+fn pill_size(count: usize, mini: bool) -> (f64, f64) {
+    if mini {
+        return MINI;
+    }
     let n = count.max(1) as f64;
     let row = n * THUMB.0 + (n - 1.0) * GAP + 2.0 * (PAD + BORDER);
     (row.clamp(WIDTH.0, WIDTH.1), PAD + HEADER + GAP + THUMB.1 + PAD + 2.0 * BORDER)
 }
 
 fn create_pill(app: &AppHandle) -> anyhow::Result<()> {
-    let (width, height) = pill_size(1);
+    let (width, height) = pill_size(1, false);
     let window = WebviewWindowBuilder::new(app, PILL, WebviewUrl::App("pill.html".into()))
         .title("Captus queue")
         .inner_size(width, height)
@@ -271,11 +348,12 @@ fn create_pill(app: &AppHandle) -> anyhow::Result<()> {
 fn show_or_hide(app: &AppHandle) {
     let Some(pill) = app.get_webview_window(PILL) else { return };
     let count = crate::core::store(app).len();
-    if count == 0 {
+    let view = crate::config::get(app).paste.pill;
+    if count == 0 || view == PillView::Hidden {
         let _ = pill.hide();
         return;
     }
-    if let Err(e) = place(&pill, count) {
+    if let Err(e) = place(&pill, count, view == PillView::Mini) {
         log::warn!("placing the pill failed: {e}");
     }
     let _ = pill.show();
@@ -283,7 +361,7 @@ fn show_or_hide(app: &AppHandle) {
 
 /// Size the pill for `count` shots, keeping its bottom right corner where it is (the user may have
 /// dragged it). The first time, or when that screen is gone, it goes bottom right of the primary.
-fn place(pill: &WebviewWindow, count: usize) -> tauri::Result<()> {
+fn place(pill: &WebviewWindow, count: usize, mini: bool) -> tauri::Result<()> {
     static PLACED: AtomicBool = AtomicBool::new(false);
     let mut kept = None;
     if PLACED.load(Ordering::Relaxed) {
@@ -309,7 +387,7 @@ fn place(pill: &WebviewWindow, count: usize) -> tauri::Result<()> {
             )
         }
     };
-    let (width, height) = pill_size(count);
+    let (width, height) = pill_size(count, mini);
     let size = PhysicalSize::new((width * scale).round() as u32, (height * scale).round() as u32);
     let at = PhysicalPosition::new(right - size.width as i32, bottom - size.height as i32);
     // Move first, so the size is applied with the target screen's scaling, then settle.
@@ -490,9 +568,10 @@ mod tests {
 
     #[test]
     fn pill_grows_with_the_queue_up_to_seven() {
-        assert_eq!(pill_size(1), (WIDTH.0, 108.0));
-        assert!(pill_size(5).0 > pill_size(4).0);
-        assert_eq!(pill_size(7).0, WIDTH.1);
-        assert_eq!(pill_size(30).0, WIDTH.1);
+        assert_eq!(pill_size(1, false), (WIDTH.0, 108.0));
+        assert!(pill_size(5, false).0 > pill_size(4, false).0);
+        assert_eq!(pill_size(7, false).0, WIDTH.1);
+        assert_eq!(pill_size(30, false).0, WIDTH.1);
+        assert_eq!(pill_size(30, true), MINI);
     }
 }

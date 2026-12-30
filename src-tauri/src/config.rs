@@ -94,11 +94,32 @@ pub struct Paste {
     pub sequence_delay_ms: u64,
     /// Add images that other apps copy to the clipboard to the queue.
     pub watch_clipboard: bool,
+    /// A normal paste (Ctrl+V) gives every shot taken since the last paste, and that paste
+    /// empties the queue. Off: a normal paste gives the last shot only.
+    pub auto_queue: bool,
+    /// How much of the queue pill to show.
+    pub pill: PillView,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PillView {
+    /// Thumbnails and buttons.
+    #[default]
+    Full,
+    /// Only the number of shots.
+    Mini,
+    /// Never shown.
+    Hidden,
 }
 
 impl Default for Paste {
     fn default() -> Self {
-        Self { mode: PasteMode::Files, clear_after: true, sequence_delay_ms: 350, watch_clipboard: false }
+        Self { mode: PasteMode::Files, clear_after: true, sequence_delay_ms: 350,
+            watch_clipboard: false,
+            auto_queue: true,
+            pill: PillView::Full,
+        }
     }
 }
 
