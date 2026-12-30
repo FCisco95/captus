@@ -4,40 +4,45 @@ Updated 2026-12-30 on main.
 
 ## State
 
-First working build on Windows, made in one day by five parallel builders on the contracts in `docs/ARCHITECTURE.md`. `npm run build`, `cargo check` and `cargo test --lib` pass (41 tests, 4 ignored). The release exe builds with `npm run tauri build -- --no-bundle` and lands in `src-tauri/target/release/captus.exe`. No installer, no signing, no release.
+Working build on Windows. `npm run build` and `cargo test --lib` pass (51 tests, 5 ignored). The release exe builds with `npm run tauri build -- --no-bundle` and lands in `src-tauri/target/release/captus.exe`. No installer, no signing, no release.
+
+The repo is public since 2026-12-30. The site is the `site/` folder, published to GitHub Pages by `.github/workflows/pages.yml` on every push that touches it. No licence file yet: the owner has not chosen one.
 
 Built:
-- Region overlay: frozen screen, window or panel under the pointer, drag a region, magnifier, release confirms (hold Shift on release to adjust). Full screen and "last region" exist.
-- Queue: every capture joins it; one shortcut pastes all. Three modes (file list, one after another, one stitched image). A small pill shows the queue and never takes focus.
-- Editor: arrows, shapes, pen, highlighter, text, numbered steps, blur, pixelate, crop, undo. Enter saves back into the queue.
-- Tray, settings window, global shortcuts, mouse 4 and 5 through a low-level hook.
-- Recording a rectangle to MP4 or GIF through ffmpeg on PATH, with a stop bar kept out of the picture.
-- Text reading with the recogniser built into Windows, on this computer only.
+- Region overlay: frozen screen, window or panel under the pointer, drag a region, magnifier, moving dashed border, guide lines, mouse wheel steps to the enclosing rectangle.
+- Queue: every capture joins it. Three paste modes (file list, one after another, one stitched image). The pill has three views: full, count only, hidden (`paste.pill`).
+- Queue on normal paste (`paste.auto_queue`, on by default): the whole queue sits on the clipboard and empties about 1.5 s after the user's own paste keystroke.
+- Scrolling capture (`scroll.rs`, default Ctrl+Alt+S): wheel steps, frames joined by row signatures, pinned header and footer kept once, a magenta seam where a join failed, Esc stops. Tall results are cut into page-sized pieces on empty rows (`capture.split_tall`, on by default).
+- Editor, recording through ffmpeg, text reading with the Windows recogniser.
+- Settings: sidebar with seven sections, search, toggles. Every action takes keys or a mouse side button (X1, X2).
+- Look: shared tokens in `src/shared/ui.css`, same family as Lectus.
 
-Default shortcuts: region Ctrl+Alt+A (and mouse 5), full screen Ctrl+Alt+F, paste queue Ctrl+Alt+V, clear queue Ctrl+Alt+X, record Ctrl+Alt+R, capture text Ctrl+Alt+T.
+## Confirmed by the owner by hand
 
-## Checked only by scripts, not by hand
+- Mouse 4 as the region trigger; the overlay border and guides.
+- Queue on normal paste into Claude Code in Orca.
+- Scrolling capture of a long page, in one picture and in six readable pieces.
 
-- Overlay on one 3440x1440 screen at 100% scale. Two screens and mixed scaling: only the crop maths is tested.
-- Pasting a queue into a real app (Claude desktop, a browser, a terminal). Windows Terminal takes one file from a file list, so terminals get paths as text or Alt+V.
-- Physical mouse 4 and 5, tray clicks, the editor inside the real app window.
-- Recording a full 3440x1440 screen ran at about 14 frames per second (gdigrab limit); 1080p held 30.
-- macOS: never compiled. The Mac code is written to the same contracts and is untested.
+## Not checked by hand
 
-## Confirmed by the owner by hand (2026-12-30)
+- The faster scrolling capture and the seam marker (changed after his last test).
+- The new settings look inside the real app (checked in a test browser only).
+- Two screens or mixed scaling, tray clicks, the editor in the real window.
+- Recording a full 3440x1440 screen ran at about 14 frames per second.
+- macOS: never compiled.
 
-- Mouse 4 as the region trigger, recorded in Settings (any action can take keys or a side button).
-- The overlay with the moving dashed border and guide lines.
-- Queue on normal paste: three captures, one Ctrl+V into Claude Code in Orca, all three landed and the queue emptied. The three arrived as 02, 01, 03, so the order inside one paste is not yet proven.
+## Known limits
 
-Added the same day: queue on normal paste (`paste.auto_queue`, a keyboard hook that only looks for the paste shortcut), pill views full, count only and hidden (`paste.pill`), tray switches for both.
+- The receiving app can reorder files inside one paste. File numbers are right; "One stitched image" avoids it.
+- Pixel panel detection (`capture.pixel_panels`) is off by default. It split every window and broke plain window picks. Keep it off unless reworked.
+- A piece cut can land inside a diagram when no empty row is near.
 
 ## Next step
 
-Check the order of shots inside one paste. Then the owner's next wishes, then compile on the Mac.
+Owner feedback on the look and the scroll speed. Then more settings (theme, start with Windows, a shortcut for "capture last region"), an icon in the accent green, then compile on the Mac.
 
 ## Open questions
 
-- Which paste mode should be the default per app.
-- No shortcut is bound to "capture last region" yet.
-- Not built: scrolling capture, pin to screen, the "scroll and capture this app" helper, queue to the other computer, accounts, installer, updates.
+- Which licence.
+- Installer and signing (costs money, owner decides).
+- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer.

@@ -1,6 +1,6 @@
 # AGENTS.md: Captus
 
-Captus: screenshot, queue and paste tool for Windows and macOS (Tauri 2, Rust, TypeScript). Strategy and the plan live in the cisco-brain vault (`10 - PROJECTS/_ideas/Captus Capture Queue and Tool Family.md`), not here.
+Captus: screenshot, queue and paste tool for Windows and macOS (Tauri 2, Rust, TypeScript). Strategy and the plan live in the owner's private notes, not here. This repo is public: keep private details out of it.
 
 ## Rules that always hold
 - No network code, no uploads, no telemetry. Screenshots can show confidential client screens.
