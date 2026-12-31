@@ -2,8 +2,8 @@
 //! then hand the cropped pixels to `core::deliver`. Owner: the capture builder.
 //! Frontend: src/overlay/ (overlay.html), one window per screen, labels `overlay-<n>`.
 //!
-//! The windows are made once, hidden, and reused. To avoid a flash they are shown cloaked (Windows
-//! draws nothing) until the page says its frozen image is painted.
+//! The windows are made once, hidden, and reused. To avoid a flash they are shown cloaked (Windows)
+//! or almost transparent (macOS) until the page says its frozen image is painted.
 
 use crate::capture::{self, MonitorInfo, Rect};
 use crate::core::{deliver, Origin};
@@ -13,10 +13,9 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+#[cfg(windows)]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 /// A page that has not painted after this long is broken: close the overlay, never trap the user.
 const PAINT_LIMIT: Duration = Duration::from_secs(4);
@@ -92,6 +91,11 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     for (index, monitor) in capture::monitors()?.iter().enumerate() {
         window_for(app, index, monitor)?;
     }
+    // The first picture after a start takes several times longer than the next: take it now.
+    #[cfg(target_os = "macos")]
+    if crate::mac::permissions::screen() {
+        std::thread::spawn(|| capture::grab_rect(Rect { x: 0, y: 0, width: 16, height: 16 }));
+    }
     Ok(())
 }
 
@@ -126,13 +130,41 @@ fn window_for(app: &AppHandle, index: usize, monitor: &MonitorInfo) -> anyhow::R
 
 /// Lay the window exactly over the screen, in physical pixels. Position first: crossing into a
 /// screen with another scale makes the system resize the window, so the size comes after.
+#[cfg(windows)]
 fn cover(window: &WebviewWindow, monitor: &MonitorInfo) -> tauri::Result<()> {
     window.set_position(PhysicalPosition::new(monitor.x, monitor.y))?;
     window.set_size(PhysicalSize::new(monitor.width, monitor.height))
 }
 
+/// The same in points: Tauri's pixels go wrong between two Mac screens of different scale.
+#[cfg(target_os = "macos")]
+fn cover(window: &WebviewWindow, monitor: &MonitorInfo) -> anyhow::Result<()> {
+    let screen = crate::mac::screens()?.into_iter().find(|s| s.id == monitor.id).context("that screen is gone")?;
+    crate::mac::with_window(window, move |w, _| crate::mac::set_frame(w, screen.points));
+    Ok(())
+}
+
+/// The pointer in pixels of the virtual desktop.
+fn pointer(_app: &AppHandle) -> anyhow::Result<(i32, i32)> {
+    #[cfg(target_os = "macos")]
+    return crate::mac::cursor();
+    #[cfg(windows)]
+    Ok(_app.cursor_position().map(|p| (p.x as i32, p.y as i32))?)
+}
+
+/// Without its permission macOS shows only the wallpaper: open the settings, which explain it.
+fn may_capture(_app: &AppHandle) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if !crate::mac::permissions::screen() {
+        crate::tray::open_settings(_app)?;
+        anyhow::bail!("the Screen Recording permission is missing");
+    }
+    Ok(())
+}
+
 /// Open the overlay on every screen. Does nothing if it is already open.
 pub fn begin(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
+    may_capture(app)?;
     {
         let mut inner = state(app);
         if inner.opening || inner.session.is_some() {
@@ -170,7 +202,7 @@ fn open(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
     } else {
         Vec::new()
     };
-    let cursor = app.cursor_position().map(|p| (p.x as i32, p.y as i32)).unwrap_or((desktop.x, desktop.y));
+    let cursor = pointer(app).unwrap_or((desktop.x, desktop.y));
     let monitors: Vec<MonitorInfo> = screens.iter().map(|(m, _)| m.clone()).collect();
 
     let id = {
@@ -262,6 +294,7 @@ fn act(app: &AppHandle, purpose: Purpose, image: RgbaImage, rect: Rect, origin: 
 
 /// Capture every screen at once and deliver it, with no overlay.
 pub fn fullscreen(app: &AppHandle) -> anyhow::Result<()> {
+    may_capture(app)?;
     let screens = capture::grab_all()?;
     let app = app.clone();
     std::thread::spawn(move || {
@@ -284,9 +317,14 @@ pub fn last_region(app: &AppHandle) -> Option<Rect> {
 /// Capture the last selected rectangle again, as the screen is now, with no overlay.
 #[tauri::command(async)]
 pub fn capture_last_region(app: AppHandle) -> Result<(), String> {
-    let rect = last_region(&app).ok_or("Select a region once first")?;
-    let image = capture::grab_rect(rect).map_err(|e| format!("{e:#}"))?;
-    deliver(&app, image, Origin::Region);
+    repeat(&app).map_err(|e| format!("{e:#}"))
+}
+
+/// The same, for the shortcut. With nothing to repeat yet it lets the user select.
+pub fn repeat(app: &AppHandle) -> anyhow::Result<()> {
+    let Some(rect) = last_region(app) else { return begin(app, Purpose::Shot) };
+    may_capture(app)?;
+    deliver(app, capture::grab_rect(rect)?, Origin::Region);
     Ok(())
 }
 
@@ -364,6 +402,19 @@ pub fn overlay_ready(app: AppHandle, window: WebviewWindow, session: u64) {
 }
 
 /// Move the pointer by whole physical pixels (arrow keys).
+#[cfg(target_os = "macos")]
+#[tauri::command(async)]
+pub fn overlay_nudge(dx: i32, dy: i32) -> Result<(), String> {
+    let nudge = || -> anyhow::Result<()> {
+        let screens = crate::mac::screens()?;
+        let (x, y) = crate::mac::to_virtual(&screens, crate::mac::cursor_points());
+        crate::mac::input::point_at(crate::mac::to_points(&screens, x + dx, y + dy))
+    };
+    nudge().map_err(|e| format!("{e:#}"))
+}
+
+/// Move the pointer by whole physical pixels (arrow keys).
+#[cfg(windows)]
 #[tauri::command(async)]
 pub fn overlay_nudge(app: AppHandle, window: WebviewWindow, dx: i32, dy: i32) -> Result<(), String> {
     let nudge = || -> tauri::Result<()> {
@@ -509,25 +560,59 @@ mod native {
     }
 }
 
-/// UNTESTED on macOS. The window appears only when the page is ready. It does not yet cover the
-/// menu bar (that needs a higher window level), and the previous app is not focused again.
-#[cfg(not(windows))]
+/// The window is ordered in almost transparent, so the page renders before the user sees anything.
+/// It covers the menu bar and the Dock, on every desktop and over full screen apps.
+#[cfg(target_os = "macos")]
 mod native {
+    use crate::mac;
+    use objc2_app_kit::NSScreenSaverWindowLevel;
     use tauri::WebviewWindow;
 
-    pub fn prepare(_window: &WebviewWindow) {}
-    pub fn before_paint(_window: &WebviewWindow) {}
+    pub fn prepare(window: &WebviewWindow) {
+        mac::with_window(window, |w, _| {
+            mac::float_everywhere(w, NSScreenSaverWindowLevel);
+            w.setAcceptsMouseMovedEvents(true);
+        });
+    }
+
+    pub fn before_paint(window: &WebviewWindow) {
+        mac::with_window(window, |w, _| {
+            // Not quite 0: macOS stops drawing a window nobody can see, and the page would wait.
+            w.setAlphaValue(0.01);
+            // The pointer still works in the apps below until the picture is there.
+            w.setIgnoresMouseEvents(true);
+            w.orderFrontRegardless();
+        });
+    }
+
     pub fn reveal(window: &WebviewWindow) {
-        let _ = window.show();
+        mac::with_window(window, |w, _| {
+            w.setIgnoresMouseEvents(false);
+            w.setAlphaValue(1.0);
+        });
     }
+
+    /// Without the keyboard, Escape and the arrows do nothing.
     pub fn take_focus(window: &WebviewWindow) {
-        let _ = window.set_focus();
+        mac::with_window(window, mac::take_keyboard);
     }
+
     pub fn hide(window: &WebviewWindow) {
-        let _ = window.hide();
+        mac::with_window(window, |w, _| {
+            w.setAlphaValue(0.0);
+            w.orderOut(None);
+        });
     }
+
+    /// The app that has the keyboard, by process id.
     pub fn foreground() -> isize {
-        0
+        mac::front_app() as isize
     }
-    pub fn focus(_window: isize) {}
+
+    pub fn focus(app: isize) {
+        // Captus's own window in front (settings, editor) gets the keyboard back by itself.
+        if app as i32 != mac::own_pid() {
+            mac::activate(app as i32);
+        }
+    }
 }

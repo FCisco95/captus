@@ -22,6 +22,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let text = item("text", "Capture text")?;
     let record = item("record", "Record or stop")?;
     let scroll = item("scroll", "Scrolling capture")?;
+    let last = item("last_region", "Capture last region")?;
     let paste = item("paste", "Paste queue")?;
     let clear = item("clear", "Clear queue")?;
     let settings = item("settings", "Settings")?;
@@ -32,8 +33,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let now = crate::config::get(app).paste;
     let auto = CheckMenuItem::with_id(app, "auto", "Queue on normal paste", true, now.auto_queue, None::<&str>)?;
     let pill = CheckMenuItem::with_id(app, "pill", "Show the queue", true, now.pill != PillView::Hidden, None::<&str>)?;
-    let items: [&dyn IsMenuItem<tauri::Wry>; 14] = [
-        &region, &fullscreen, &scroll, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
+    let items: [&dyn IsMenuItem<tauri::Wry>; 15] = [
+        &region, &last, &fullscreen, &scroll, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
         &quit_item,
     ];
     let menu = Menu::with_items(app, &items)?;
@@ -41,17 +42,50 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("Captus")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        // On a Mac a click on the menu bar opens a menu. On Windows it starts a capture.
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            let click = matches!(
+                event,
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+            );
+            if click && cfg!(windows) {
                 hotkeys::run(tray.app_handle(), Action::Region, || std::thread::sleep(MENU_FADE));
             }
         });
+    #[cfg(target_os = "macos")]
+    {
+        // One colour: macOS paints it to suit the menu bar.
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/menubar.png"))?;
+        tray = tray.icon_templated(icon);
+    }
+    #[cfg(windows)]
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+
+    // The menu shows the shortcut of each action, the Mac way.
+    #[cfg(target_os = "macos")]
+    {
+        let rows = [
+            (region.clone(), "region"),
+            (last.clone(), "last_region"),
+            (fullscreen.clone(), "fullscreen"),
+            (scroll.clone(), "scroll"),
+            (text.clone(), "text"),
+            (record.clone(), "record"),
+            (paste.clone(), "paste_queue"),
+            (clear.clone(), "clear_queue"),
+        ];
+        show_shortcuts(app, &rows);
+        let handle = app.clone();
+        app.listen_any("config-changed", move |_| {
+            let (app, rows) = (handle.clone(), rows.clone());
+            let _ = handle.run_on_main_thread(move || show_shortcuts(&app, &rows));
+        });
+    }
 
     // The two switches follow the settings, wherever they were changed.
     let handle = app.clone();
@@ -73,11 +107,36 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn show_shortcuts(app: &AppHandle, rows: &[(MenuItem<tauri::Wry>, &str)]) {
+    let keys = crate::config::get(app).hotkeys;
+    for (item, name) in rows {
+        let keys = match *name {
+            "region" => &keys.region,
+            "last_region" => &keys.last_region,
+            "fullscreen" => &keys.fullscreen,
+            "scroll" => &keys.scroll,
+            "text" => &keys.text,
+            "record" => &keys.record,
+            "paste_queue" => &keys.paste_queue,
+            _ => &keys.clear_queue,
+        };
+        // Keys the menu cannot draw are left out.
+        if keys.is_empty() || item.set_accelerator(Some(keys)).is_err() {
+            let _ = item.set_accelerator(None::<&str>);
+        }
+    }
+}
+
 fn show_count(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY) else { return };
-    if let Err(e) = tray.set_tooltip(Some(tooltip(crate::core::store(app).len()))) {
+    let count = crate::core::store(app).len();
+    if let Err(e) = tray.set_tooltip(Some(tooltip(count))) {
         eprintln!("captus: tray tooltip not updated: {e}");
     }
+    // The menu bar has room for the number itself.
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_title((count > 0).then(|| count.to_string()));
 }
 
 fn tooltip(queued: usize) -> String {
@@ -96,6 +155,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "text" => capture(Action::Text),
         "record" => capture(Action::Record),
         "scroll" => capture(Action::Scroll),
+        "last_region" => capture(Action::LastRegion),
         // Opening the menu took the keyboard away from the app the shots are meant for.
         "paste" => hotkeys::run(app, Action::PasteQueue, || {
             std::thread::sleep(Duration::from_millis(100));

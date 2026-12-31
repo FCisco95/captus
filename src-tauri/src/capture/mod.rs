@@ -6,8 +6,8 @@
 //! - `grab_all()` returns one image per screen, taken as close together as possible.
 //! - `windows()` lists visible top-level windows, front to back, for hover detection.
 //!
-//! macOS is written but UNTESTED: xcap reports points there, so positions are multiplied by the
-//! screen's scale. With two Mac screens of different scale the coordinates may not line up.
+//! Each system reads its screens in its own file. On macOS positions come in points; `mac::Screen`
+//! turns them into the pixels used everywhere here.
 
 mod panels;
 
@@ -20,6 +20,8 @@ mod windows;
 use self::macos as platform;
 #[cfg(windows)]
 use self::windows as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{display_filter, own_windows};
 
 use anyhow::Context;
 use image::RgbaImage;
@@ -190,53 +192,18 @@ pub(crate) fn crop_across<I: std::borrow::Borrow<RgbaImage>>(
     Ok(image_out)
 }
 
-fn info(m: &xcap::Monitor) -> anyhow::Result<MonitorInfo> {
-    let scale = m.scale_factor().unwrap_or(1.0);
-    // Points on macOS, already physical pixels on Windows.
-    let unit = if cfg!(target_os = "macos") { scale } else { 1.0 };
-    let px = |v: f32| (v * unit).round();
-    Ok(MonitorInfo {
-        id: m.id()?,
-        name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-        x: px(m.x()? as f32) as i32,
-        y: px(m.y()? as f32) as i32,
-        width: px(m.width()? as f32) as u32,
-        height: px(m.height()? as f32) as u32,
-        scale,
-        primary: m.is_primary().unwrap_or(false),
-    })
-}
-
-fn grab(m: &xcap::Monitor) -> anyhow::Result<RgbaImage> {
-    let mut image = m.capture_image().context("could not read the screen")?;
-    // Screens have no transparency, but Windows may leave the alpha byte at 0.
-    for pixel in image.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-    Ok(image)
-}
-
 pub fn monitors() -> anyhow::Result<Vec<MonitorInfo>> {
-    xcap::Monitor::all()?.iter().map(info).collect()
+    platform::monitors()
 }
 
 pub fn grab_monitor(id: u32) -> anyhow::Result<RgbaImage> {
-    let all = xcap::Monitor::all()?;
-    let monitor = all.iter().find(|m| m.id().is_ok_and(|i| i == id)).context("that screen is gone")?;
-    grab(monitor)
+    platform::grab_monitor(id)
 }
 
 pub fn grab_all() -> anyhow::Result<Vec<(MonitorInfo, RgbaImage)>> {
-    let mut out = Vec::new();
-    for monitor in xcap::Monitor::all()? {
-        let image = grab(&monitor)?;
-        let mut info = info(&monitor)?;
-        // The pixels are the truth (scales can round differently on macOS).
-        (info.width, info.height) = image.dimensions();
-        out.push((info, image));
-    }
-    anyhow::ensure!(!out.is_empty(), "no screen found");
-    Ok(out)
+    let all = platform::grab_all()?;
+    anyhow::ensure!(!all.is_empty(), "no screen found");
+    Ok(all)
 }
 
 pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
@@ -250,31 +217,12 @@ pub(crate) fn targets() -> anyhow::Result<Vec<Target>> {
 
 /// Pixels of a rectangle that may span screens, taken live (used by recording and scrolling).
 pub fn grab_rect(rect: Rect) -> anyhow::Result<RgbaImage> {
-    let mut parts = Vec::new();
-    let mut desktop = Vec::new();
-    for monitor in xcap::Monitor::all()? {
-        let mut info = info(&monitor)?;
-        desktop.push(info.rect());
-        let Some(part) = rect.intersect(&info.rect()) else { continue };
-        if cfg!(target_os = "macos") {
-            // xcap takes points here, which cannot hit every pixel: grab all of it and crop.
-            let image = grab(&monitor)?;
-            (info.width, info.height) = image.dimensions();
-            parts.push((info, image));
-            continue;
-        }
-        let mut image = monitor
-            .capture_region((part.x - info.x) as u32, (part.y - info.y) as u32, part.width, part.height)
-            .context("could not read the screen")?;
-        for pixel in image.chunks_exact_mut(4) {
-            pixel[3] = 255;
-        }
-        if part == rect {
-            return Ok(image);
-        }
-        parts.push((MonitorInfo { x: part.x, y: part.y, width: part.width, height: part.height, ..info }, image));
-    }
-    // Same size as a crop of the frozen screens would give, even over gaps between screens.
+    platform::grab_rect(rect)
+}
+
+/// Join live parts of screens into one picture of `rect`, the same size as a crop of the frozen
+/// screens would give, even over gaps between screens.
+fn join(mut parts: Vec<(MonitorInfo, RgbaImage)>, desktop: Vec<Rect>, rect: Rect) -> anyhow::Result<RgbaImage> {
     let desktop = Rect::bounds(desktop).context("no screen found")?;
     let rect = rect.intersect(&desktop).context("the rectangle is outside every screen")?;
     let blank = MonitorInfo {

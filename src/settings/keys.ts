@@ -27,7 +27,7 @@ export function record(event: KeyboardEvent): Recorded {
   const key = keyName(event);
   if (!key) return { problem: "That key cannot be used" };
   if (!event.ctrlKey && !event.altKey && !event.metaKey && !ALONE.test(key)) {
-    return { problem: `Add Ctrl, Alt or ${isMac() ? "Cmd" : "Win"}` };
+    return { problem: isMac() ? "Add Ctrl, Option or Cmd" : "Add Ctrl, Alt or Win" };
   }
   const parts = [
     event.ctrlKey && "Ctrl",
@@ -42,9 +42,17 @@ export function record(event: KeyboardEvent): Recorded {
 /** How a stored shortcut reads on screen. */
 export function label(accelerator: string): string {
   if (!accelerator) return "Not set";
+  if (isMac()) {
+    // ⌃⌥A, in the order macOS writes them.
+    const signs: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘" };
+    const arrows: Record<string, string> = { Up: "↑", Down: "↓", Left: "←", Right: "→" };
+    const parts = accelerator.split("+");
+    const key = parts[parts.length - 1];
+    return Object.keys(signs).filter((m) => parts.slice(0, -1).includes(m)).map((m) => signs[m]).join(" ")
+      + ` ${arrows[key] ?? key}`;
+  }
   const names: Record<string, string> = {
-    Super: isMac() ? "Cmd" : "Win",
-    Alt: isMac() ? "Option" : "Alt",
+    Super: "Win",
     PrintScreen: "Print Screen",
   };
   return accelerator

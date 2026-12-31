@@ -7,7 +7,8 @@ import { isMac, label, record } from "./keys";
 import appIcon from "../../src-tauri/icons/64x64.png";
 import "./style.css";
 
-type ShortcutName = "region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll";
+type ShortcutName =
+  | "region" | "last_region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll";
 type MouseName = `mouse_${ShortcutName}`;
 const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
 const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
@@ -29,7 +30,7 @@ interface Config {
 
 interface Status {
   name: ShortcutName | MouseName;
-  state: "off" | "active" | "taken" | "duplicate" | "invalid" | "unsupported" | "failed";
+  state: "off" | "active" | "taken" | "duplicate" | "invalid" | "needs_permission" | "failed";
 }
 
 const STATES: Record<Status["state"], string> = {
@@ -38,7 +39,7 @@ const STATES: Record<Status["state"], string> = {
   taken: "In use by another app",
   duplicate: "Same as another shortcut",
   invalid: "Not a valid shortcut",
-  unsupported: "Not built on macOS yet",
+  needs_permission: "Mouse needs the Accessibility permission",
   failed: "The system refused it",
 };
 
@@ -72,7 +73,22 @@ function say(text: string, error = false) {
   messageTimer = window.setTimeout(() => message.classList.remove("shown"), error ? 6000 : 1200);
 }
 
+/** What the user allowed on a Mac. Null on Windows, which has nothing to ask for. */
+interface Granted {
+  screen: boolean;
+  accessibility: boolean;
+  login: boolean;
+}
+const granted = async () => (isMac() ? await invoke<Granted>("permissions_status") : null);
+const grantPainters: ((now: Granted) => void)[] = [];
+async function refreshGranted() {
+  const now = await granted();
+  if (now) grantPainters.forEach((paint) => paint(now));
+  return now;
+}
+
 async function refresh() {
+  void refreshGranted();
   const [config, status] = await Promise.all([read(), invoke<Status[]>("hotkey_status")]);
   painters.forEach((paint) => paint(config));
   for (const { name, state } of status) {
@@ -334,6 +350,41 @@ const privacy = el(
 );
 privacy.dataset.label = "Privacy";
 
+// ---- macOS only: permissions, and opening at login ----
+
+function permissionRow(kind: "screen" | "accessibility", title: string, hint: string) {
+  const state = el("span", { className: "state" });
+  const button = el("button", { className: "btn", type: "button" }, "Allow");
+  button.addEventListener("click", () => void invoke("permission_ask", { which: kind }));
+  grantPainters.push((now) => {
+    state.textContent = now[kind] ? "Allowed" : "Missing";
+    state.className = `state ${now[kind] ? "active" : "failed"}`;
+    button.hidden = now[kind];
+  });
+  return row(title, hint, [state, button]);
+}
+
+function restartRow() {
+  const button = el("button", { className: "btn", type: "button" }, "Restart");
+  button.addEventListener("click", () => void invoke("app_restart"));
+  const node = row("Restart Captus", "macOS gives Screen Recording only to a fresh start.", [button]);
+  grantPainters.push((now) => (node.hidden = now.screen));
+  return node;
+}
+
+function loginRow() {
+  const box = el("input", { type: "checkbox", className: "switch", id: nextId() });
+  box.setAttribute("role", "switch");
+  box.addEventListener("change", () => {
+    invoke("login_item_set", { on: box.checked })
+      .then(() => say("Saved"))
+      .catch((e) => say(`Not saved: ${e}`, true))
+      .finally(() => void refreshGranted());
+  });
+  grantPainters.push((now) => (box.checked = now.login));
+  return row("Open at login", "Captus waits in the menu bar after you start this Mac.", [box], box.id);
+}
+
 // ---- pages ----
 
 const paste = isMac() ? "Cmd+V" : "Ctrl+V";
@@ -356,6 +407,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
           (c, value) => (c.after_capture.save_dir = value),
         ),
       ),
+      ...(isMac() ? [group("This Mac", loginRow())] : []),
     ],
   },
   {
@@ -366,6 +418,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
       group(
         "",
         shortcutRow("region", "Capture region"),
+        shortcutRow("last_region", "Capture last region"),
         shortcutRow("fullscreen", "Capture full screen"),
         shortcutRow("text", "Capture text"),
         shortcutRow("scroll", "Scrolling capture"),
@@ -455,7 +508,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
           (c, on) => (c.capture.split_tall = on),
         ),
       ),
-      note("Start it with its shortcut or from the tray menu, then pick an area. Captus turns the mouse wheel and joins what passes by. Esc ends it."),
+      note(`Start it with its shortcut or from the ${isMac() ? "menu bar" : "tray menu"}, then pick an area. Captus turns the mouse wheel and joins what passes by. Esc ends it.`),
     ],
   },
   {
@@ -482,14 +535,38 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
         field(
           "Folder",
           "Where recordings are saved.",
-          folder("Empty: your Videos folder"),
+          folder(`Empty: your ${isMac() ? "Movies" : "Videos"} folder`),
           (c) => c.recording.save_dir,
           (c, value) => (c.recording.save_dir = value),
         ),
       ),
-      note("Recording needs ffmpeg installed on this computer."),
+      note(isMac() ? "GIF needs ffmpeg (brew install ffmpeg). MP4 works without it." : "Recording needs ffmpeg installed on this computer."),
     ],
   },
+  ...(isMac()
+    ? [
+        {
+          title: "Permissions",
+          sub: "What macOS asks you to allow. Nothing leaves this Mac.",
+          icon: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+          body: [
+            group(
+              "",
+              permissionRow("screen", "Screen Recording", "To take screenshots, read text and record."),
+              restartRow(),
+              permissionRow(
+                "accessibility",
+                "Accessibility",
+                "To paste the queue and scroll for you, and to notice your own Cmd+V, the mouse side buttons and Esc.",
+              ),
+            ),
+            note(
+              "If the list in System Settings shows Captus as on and it is still missing here, select it there, remove it with the minus button, and press Allow again. This happens after installing a new build.",
+            ),
+          ],
+        },
+      ]
+    : []),
   {
     title: "About",
     sub: "Which Captus this is.",
@@ -579,4 +656,16 @@ document.getElementById("app")!.append(
 showPages();
 
 void listen("config-changed", () => void refresh());
+void listen("permissions-changed", () => void refresh());
 refresh().catch((e) => say(String(e), true));
+
+// Something is missing: start on that page, and notice when the user allows it.
+void granted().then((now) => {
+  if (!now || (now.screen && now.accessibility)) return;
+  current = PAGES.findIndex((page) => page.title === "Permissions");
+  showPages();
+  const timer = window.setInterval(async () => {
+    const next = await refreshGranted();
+    if (next?.screen && next.accessibility) clearInterval(timer);
+  }, 1500);
+});

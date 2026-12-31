@@ -227,7 +227,7 @@ h1 {
 .state.taken,
 .state.duplicate,
 .state.invalid,
-.state.unsupported,
+.state.needs_permission,
 .state.failed {
   color: var(--warning);
 }
@@ -235,7 +235,7 @@ h1 {
 .state.taken::before,
 .state.duplicate::before,
 .state.invalid::before,
-.state.unsupported::before,
+.state.needs_permission::before,
 .state.failed::before {
   background: var(--warning);
 }

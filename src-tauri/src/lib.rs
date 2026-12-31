@@ -6,6 +6,8 @@ pub mod config;
 pub mod core;
 pub mod editor;
 pub mod hotkeys;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac;
 pub mod ocr;
 pub mod overlay;
 pub mod queue;
@@ -41,6 +43,9 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(core::Store::default())
         .setup(|app| {
+            // A menu bar app: no Dock icon, and it never takes the menu bar from the app in use.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
             app.manage(config::ConfigState(std::sync::Mutex::new(config::load(&handle))));
             // Each module starts itself. A module that fails to start is logged and the rest go on.
@@ -57,6 +62,10 @@ pub fn run() {
                 if let Err(e) = start(&handle) {
                     eprintln!("captus: {name} failed to start: {e:#}");
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if !mac::permissions::all_granted() {
+                tray::open_settings(&handle)?;
             }
             Ok(())
         })
@@ -91,6 +100,14 @@ pub fn run() {
             hotkeys::hotkey_status,
             hotkeys::hotkeys_pause,
             hotkeys::hotkeys_resume,
+            #[cfg(target_os = "macos")]
+            mac::permissions::permissions_status,
+            #[cfg(target_os = "macos")]
+            mac::permissions::permission_ask,
+            #[cfg(target_os = "macos")]
+            mac::permissions::app_restart,
+            #[cfg(target_os = "macos")]
+            mac::permissions::login_item_set,
             // [commands:recording] recording.rs and ocr.rs
             recording::recording_stop,
             recording::recording_status,
@@ -99,12 +116,14 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Captus")
-        // A tray app: closing the last window must not quit it.
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() {
-                    api.prevent_exit();
-                }
+        .run(|_app, event| match event {
+            // A tray app: closing the last window must not quit it.
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // Opened again from the Finder or Spotlight while it runs.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                let _ = tray::open_settings(_app);
             }
+            _ => {}
         });
 }

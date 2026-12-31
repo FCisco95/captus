@@ -617,6 +617,25 @@ stage.addEventListener(
   { passive: false },
 );
 
+// A pinch on a Mac trackpad. Other webviews send Ctrl with the wheel instead, handled above.
+interface Pinch extends UIEvent {
+  scale: number;
+  clientX: number;
+  clientY: number;
+}
+let pinchFrom = 1;
+for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+  stage.addEventListener(type, (event) => {
+    event.preventDefault();
+    if (!picture) return;
+    const e = event as Pinch;
+    if (type === "gesturestart") pinchFrom = view.zoom;
+    if (type !== "gesturechange") return;
+    const box = canvas.getBoundingClientRect();
+    zoomTo(pinchFrom * e.scale, (e.clientX - box.left) * dpr(), (e.clientY - box.top) * dpr());
+  });
+}
+
 // ---------------------------------------------------------------- save, copy, close
 
 const idHeader = () => ({ headers: { "x-shot-id": String(shotId) } });

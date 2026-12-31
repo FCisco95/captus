@@ -1,9 +1,7 @@
 //! Reading text out of an image, on this computer only. Owner: the recording builder.
 //!
-//! Windows uses its built-in recogniser (Windows.Media.Ocr). macOS is not built yet and untested.
+//! Both systems use their built-in recogniser: Windows.Media.Ocr, and Vision on macOS.
 //! Recognised text is never logged or stored.
-
-#![cfg_attr(not(windows), allow(dead_code))]
 
 use image::imageops::{self, FilterType};
 use image::RgbaImage;
@@ -87,10 +85,29 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod platform {
-    pub fn recognize(_image: &image::RgbaImage) -> anyhow::Result<String> {
-        anyhow::bail!("Reading text is not built on macOS yet")
+    use super::*;
+
+    /// Vision shrinks very large pictures, which loses small text, so tall ones go in slices.
+    const MAX: u32 = 4000;
+
+    pub fn recognize(image: &RgbaImage) -> anyhow::Result<String> {
+        let image = prepare(image, MAX);
+        let mut lines = Vec::new();
+        for tile in tiles(image.height(), MAX, TILE_OVERLAP) {
+            let part = if tile.height == image.height() {
+                Cow::Borrowed(&*image)
+            } else {
+                Cow::Owned(imageops::crop_imm(&*image, 0, tile.top, image.width(), tile.height).to_image())
+            };
+            for (middle, text) in crate::mac::ocr::lines(crate::mac::ocr::recognize(&part)?) {
+                if tile.owns(tile.top + middle.max(0.0) as u32) {
+                    lines.push(text);
+                }
+            }
+        }
+        Ok(lines.join("\n"))
     }
 }
 
@@ -162,6 +179,7 @@ fn tiles(height: u32, max: u32, overlap: u32) -> Vec<Tile> {
 }
 
 /// RGBA to the BGRA the recogniser takes, with any transparency laid over white.
+#[cfg(any(windows, test))]
 fn to_bgra(image: &RgbaImage) -> Vec<u8> {
     let mut out = Vec::with_capacity(image.as_raw().len());
     for pixel in image.pixels() {

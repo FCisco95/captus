@@ -1,16 +1,16 @@
 //! Writing to and reading from the system clipboard, and pressing paste. Owner: the queue builder.
 //!
-//! Nothing here logs or keeps what is on the clipboard. On Windows, what Captus copies is kept out
-//! of the cloud clipboard, so a screenshot never leaves the computer by that road.
+//! Nothing here logs or keeps what is on the clipboard. What Captus copies is kept out of the cloud
+//! clipboard (Windows) and the shared clipboard of Apple devices, so a screenshot never leaves the
+//! computer by that road. The macOS half is in `mac/clipboard.rs`.
 //!
 //! Terminals are a special case, handled here so callers need not care:
 //! - Windows Terminal pastes only the first file of a file list, so `write_files` also puts every
 //!   path on the clipboard as text when a terminal is in front.
 //! - Claude Code on Windows takes a clipboard image with Alt+V, so `send_paste` presses that in a
-//!   terminal when the clipboard holds a picture and no text.
+//!   terminal when the clipboard holds a picture and no text. On macOS that is Ctrl+V.
 
 use image::RgbaImage;
-use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -52,15 +52,7 @@ pub fn send_paste() -> anyhow::Result<()> {
 
 fn put_image(image: &RgbaImage) -> anyhow::Result<()> {
     let mut own = lock();
-    let mut board = arboard::Clipboard::new()?;
-    let set = board.set();
-    #[cfg(windows)]
-    let set = arboard::SetExtWindows::exclude_from_cloud(set);
-    set.image(arboard::ImageData {
-        width: image.width() as usize,
-        height: image.height() as usize,
-        bytes: Cow::Borrowed(image.as_raw().as_slice()),
-    })?;
+    platform::write_image(image)?;
     own.sequence = platform::sequence();
     own.image = Some(fingerprint(image));
     Ok(())
@@ -68,11 +60,7 @@ fn put_image(image: &RgbaImage) -> anyhow::Result<()> {
 
 fn put_text(text: &str) -> anyhow::Result<()> {
     let mut own = lock();
-    let mut board = arboard::Clipboard::new()?;
-    let set = board.set();
-    #[cfg(windows)]
-    let set = arboard::SetExtWindows::exclude_from_cloud(set);
-    set.text(text)?;
+    platform::write_text(text)?;
     own.sequence = platform::sequence();
     Ok(())
 }
@@ -85,8 +73,7 @@ fn put_files(files: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A number that changes whenever the clipboard does. Always 0 where it is not built (macOS), so
-/// the watcher never fires there.
+/// A number that changes whenever the clipboard does.
 pub(crate) fn sequence() -> u32 {
     platform::sequence()
 }
@@ -102,14 +89,13 @@ pub(crate) fn foreign_image(seen: &mut u32) -> Option<RgbaImage> {
         *seen = now;
         return None;
     }
-    match arboard::Clipboard::new().and_then(|mut board| board.get_image()) {
-        Ok(data) => {
+    match platform::read_image() {
+        Ok(image) => {
             *seen = now;
-            let image = RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned())?;
             (Some(fingerprint(&image)) != own.image).then_some(image)
         }
         // Another app still has the clipboard open: look again on the next tick.
-        Err(arboard::Error::ClipboardOccupied) => None,
+        Err(e) if matches!(e.downcast_ref(), Some(arboard::Error::ClipboardOccupied)) => None,
         Err(_) => {
             *seen = now;
             None
@@ -173,6 +159,7 @@ fn wants_alt_v(terminal: bool, has_image: bool, has_text: bool) -> bool {
 mod platform {
     use super::*;
     use anyhow::{bail, ensure};
+    use std::borrow::Cow;
     use std::time::{Duration, Instant};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -219,6 +206,27 @@ mod platform {
         let mut class = [0u16; 64];
         let len = unsafe { GetClassNameW(GetForegroundWindow(), &mut class) };
         is_terminal_class(&String::from_utf16_lossy(&class[..len.max(0) as usize]))
+    }
+
+    pub fn write_image(image: &RgbaImage) -> anyhow::Result<()> {
+        let mut board = arboard::Clipboard::new()?;
+        arboard::SetExtWindows::exclude_from_cloud(board.set()).image(arboard::ImageData {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            bytes: Cow::Borrowed(image.as_raw().as_slice()),
+        })?;
+        Ok(())
+    }
+
+    pub fn write_text(text: &str) -> anyhow::Result<()> {
+        arboard::SetExtWindows::exclude_from_cloud(arboard::Clipboard::new()?.set()).text(text)?;
+        Ok(())
+    }
+
+    pub fn read_image() -> anyhow::Result<RgbaImage> {
+        let data = arboard::Clipboard::new()?.get_image()?;
+        RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned())
+            .ok_or_else(|| anyhow::anyhow!("the copied image is damaged"))
     }
 
     struct Open;
@@ -310,28 +318,8 @@ mod platform {
     }
 }
 
-/// Not tested: none of this has run on a Mac.
-#[cfg(not(windows))]
-mod platform {
-    use super::*;
-
-    pub fn sequence() -> u32 {
-        0
-    }
-
-    pub fn holds_foreign_image() -> bool {
-        false
-    }
-
-    pub fn write_files(files: &[PathBuf]) -> anyhow::Result<()> {
-        arboard::Clipboard::new()?.set().file_list(files)?;
-        Ok(())
-    }
-
-    pub fn send_paste() -> anyhow::Result<()> {
-        anyhow::bail!("pasting for you is not built on macOS yet, press Cmd+V")
-    }
-}
+#[cfg(target_os = "macos")]
+use crate::mac::clipboard as platform;
 
 #[cfg(test)]
 mod tests {
@@ -373,6 +361,7 @@ mod tests {
     #[test]
     #[ignore = "switches the whole process to another window station"]
     fn clipboard_round_trip() {
+        use std::borrow::Cow;
         use std::ffi::c_void;
         #[link(name = "user32")]
         extern "system" {

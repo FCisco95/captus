@@ -1,6 +1,6 @@
 # Captus architecture
 
-Captus is a tray app for Windows and macOS (Tauri 2, Rust, TypeScript with Vite, no UI framework). It takes screenshots, keeps them in a queue, and pastes the whole queue in one go. It also annotates, blurs, records and reads text. Windows is built first; every module keeps a clear place for the macOS code.
+Captus is a tray app for Windows and macOS (Tauri 2, Rust, TypeScript with Vite, no UI framework). It takes screenshots, keeps them in a queue, and pastes the whole queue in one go. It also annotates, blurs, records and reads text. Windows was built first. The macOS code is in `src-tauri/src/mac/`, `capture/macos.rs` and the `macos` parts of each module.
 
 Ideas come from ShareX, Shottr and CleanShot. No code does: ShareX is GPL-3.0, so nobody reads or ports its source.
 
@@ -67,6 +67,15 @@ Events: `queue-changed` (payload `ShotMeta[]`), `config-changed` (payload the co
 
 Coordinates are always physical pixels of the virtual desktop (`capture::Rect`). Convert to logical pixels only at the window edge.
 
+## macOS
+
+- macOS counts in points. `mac::to_virtual` and `mac::to_points` are the only converters; `mac/mod.rs` lays the screens out as one desktop in pixels.
+- `mac/permissions.rs`: Screen Recording and Accessibility, and opening at login. Screen Recording works only after a restart of the app.
+- `mac/input.rs`: one event tap for side buttons, the user's own paste and Esc, and the sending of keys and wheel steps. Captus marks its own events so the tap skips them.
+- `mac/clipboard.rs`, `mac/ocr.rs`, `mac/record.rs`: pasteboard, Vision, ScreenCaptureKit recording.
+- `capture/macos.rs` keeps its ScreenCaptureKit filters until the screens or Captus's own windows change. Listing them again is slow after a pause.
+- The overlay waits at 1% opacity, not 0: macOS does not draw a window nobody can see.
+
 ## Building while others build
 
 - `npm run build` checks the frontend. `cargo check` (in `src-tauri`) checks Rust. `cargo test --lib` runs unit tests.
@@ -77,4 +86,4 @@ Coordinates are always physical pixels of the virtual desktop (`capture::Rect`).
 
 ## Not built yet
 
-Scrolling capture, pin to screen, the "scroll and capture this app" helper, sending a queue to another computer, accounts, signed installers, auto-update.
+Pin to screen, the "scroll and capture this app" helper, sending a queue to another computer, accounts, signed installers, auto-update.

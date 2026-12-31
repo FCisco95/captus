@@ -38,6 +38,10 @@ export const SIZES = [
   { name: "extra large", line: 10, text: 48, step: 27 },
 ];
 
+/** Shortcuts in a tooltip, as the keys are named on this system. */
+const keys = (text: string) =>
+  navigator.userAgent.includes("Mac") ? text.replaceAll("Ctrl+", "⌘").replaceAll("Shift+", "⇧") : text;
+
 const svg = (body: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 
 const button = (data: string, title: string, body: string, cls = "") =>
@@ -58,15 +62,15 @@ export function buildShell(root: HTMLElement) {
         button(`data-size="${i}"`, `Size ${s.name} ([ and ])`, `<i class="dot" style="--d:${4 + i * 3}px"></i>`, "size"),
       ).join("")}</div>
       <div class="group" role="group" aria-label="History">
-        ${button('data-action="undo"', "Undo (Ctrl+Z)", svg('<path d="M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 0 10"/>'))}
-        ${button('data-action="redo"', "Redo (Ctrl+Shift+Z)", svg('<path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10"/>'))}
+        ${button('data-action="undo"', keys("Undo (Ctrl+Z)"), svg('<path d="M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 0 10"/>'))}
+        ${button('data-action="redo"', keys("Redo (Ctrl+Shift+Z)"), svg('<path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10"/>'))}
       </div>
       <div class="spacer"></div>
       <div class="group">
-        ${button('data-action="zoom"', "Fit or full size (Ctrl+0, Ctrl+1)", "100%", "label zoom")}
+        ${button('data-action="zoom"', keys("Fit or full size (Ctrl+0, Ctrl+1)"), "100%", "label zoom")}
         ${button('data-action="ocr"', "Copy the text in this screenshot", "Copy text", "label")}
-        ${button('data-action="copy"', "Copy image (Ctrl+C)", svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5V4H5a1 1 0 0 0-1 1v10h1"/>'))}
-        ${button('data-action="export"', "Save as file (Ctrl+S)", svg('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>'))}
+        ${button('data-action="copy"', keys("Copy image (Ctrl+C)"), svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5V4H5a1 1 0 0 0-1 1v10h1"/>'))}
+        ${button('data-action="export"', keys("Save as file (Ctrl+S)"), svg('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>'))}
         ${button('data-action="done"', "Save to the queue and close (Enter)", "Done", "label primary")}
       </div>
     </header>

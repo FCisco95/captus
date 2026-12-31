@@ -9,10 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
-use tauri::{
-    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(windows)]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 const PILL: &str = "pill";
 
@@ -361,6 +360,38 @@ fn show_or_hide(app: &AppHandle) {
 
 /// Size the pill for `count` shots, keeping its bottom right corner where it is (the user may have
 /// dragged it). The first time, or when that screen is gone, it goes bottom right of the primary.
+#[cfg(target_os = "macos")]
+fn place(pill: &WebviewWindow, count: usize, mini: bool) -> anyhow::Result<()> {
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+    let size = pill_size(count, mini);
+    crate::mac::with_window(pill, move |w: &objc2_app_kit::NSWindow, main: MainThreadMarker| {
+        static PLACED: AtomicBool = AtomicBool::new(false);
+        // AppKit counts in points with y going up, on all screens alike.
+        let screens = objc2_app_kit::NSScreen::screens(main);
+        let now = w.frame();
+        let (right, bottom) = (now.origin.x + now.size.width, now.origin.y);
+        let inside = screens.iter().find(|s| {
+            let f = s.frame();
+            (f.origin.x..=f.origin.x + f.size.width).contains(&right)
+                && (f.origin.y..=f.origin.y + f.size.height).contains(&bottom)
+        });
+        let corner = match inside {
+            Some(_) if PLACED.load(Ordering::Relaxed) => Some((right, bottom)),
+            // The first screen is the main one.
+            _ => screens.iter().next().map(|s| {
+                let area = s.visibleFrame();
+                (area.origin.x + area.size.width - SCREEN_MARGIN, area.origin.y + SCREEN_MARGIN)
+            }),
+        };
+        let Some((right, bottom)) = corner else { return };
+        let frame = NSRect::new(NSPoint::new(right - size.0, bottom), NSSize::new(size.0, size.1));
+        w.setFrame_display(frame, true);
+        PLACED.store(true, Ordering::Relaxed);
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
 fn place(pill: &WebviewWindow, count: usize, mini: bool) -> tauri::Result<()> {
     static PLACED: AtomicBool = AtomicBool::new(false);
     let mut kept = None;
@@ -505,21 +536,55 @@ mod native {
     }
 }
 
-/// Not tested: none of this has run on a Mac.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod native {
+    use crate::mac::{self, input};
+    use objc2_app_kit::NSStatusWindowLevel;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::time::Duration;
     use tauri::WebviewWindow;
 
-    pub fn never_activate(_window: &WebviewWindow) -> anyhow::Result<()> {
+    static LAST_APP: AtomicI32 = AtomicI32::new(0);
+
+    pub fn never_activate(window: &WebviewWindow) -> anyhow::Result<()> {
+        mac::with_window(window, |w, _| {
+            mac::float_everywhere(w, NSStatusWindowLevel);
+            mac::never_activate(w);
+        });
         Ok(())
     }
 
-    pub fn remember_foreground() {}
+    pub fn remember_foreground() {
+        let front = mac::front_app();
+        if front != 0 && front != mac::own_pid() {
+            LAST_APP.store(front, Ordering::Relaxed);
+        }
+    }
 
-    pub fn give_focus_back() {}
+    /// Last resort: if a click on the pill made Captus the active app, hand the keyboard back.
+    /// Not when the user is in the settings or the editor.
+    pub fn give_focus_back() {
+        if mac::front_app() == mac::own_pid() && !mac::has_ordinary_window() {
+            mac::activate(LAST_APP.load(Ordering::Relaxed));
+        }
+    }
 
+    /// Follow the pointer by hand: the system's own window drag needs the click event, which is
+    /// gone by the time the page has asked.
     pub fn drag(window: &WebviewWindow) {
-        let _ = window.start_dragging();
+        let from = mac::cursor_points();
+        let (send, receive) = std::sync::mpsc::channel();
+        mac::with_window(window, move |w, _| {
+            let _ = send.send(w.frame().origin);
+        });
+        let Ok(origin) = receive.recv_timeout(Duration::from_secs(1)) else { return };
+        while input::left_button_down() {
+            let now = mac::cursor_points();
+            mac::with_window(window, move |w, _| {
+                w.setFrameOrigin(objc2_foundation::NSPoint::new(origin.x + now.x - from.x, origin.y - now.y + from.y));
+            });
+            std::thread::sleep(Duration::from_millis(8));
+        }
     }
 }
 

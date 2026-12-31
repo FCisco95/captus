@@ -369,16 +369,17 @@ mod native {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod native {
-    //! Not built on macOS yet. Untested.
+    use crate::mac::{self, input};
 
-    pub fn point_at(_x: i32, _y: i32) -> anyhow::Result<()> {
-        anyhow::bail!("scrolling capture is not built on macOS yet")
+    /// Put the pointer over the area, so the wheel scrolls it.
+    pub fn point_at(x: i32, y: i32) -> anyhow::Result<()> {
+        input::point_at(mac::to_points(&mac::screens()?, x, y))
     }
 
-    pub fn wheel_down(_notches: i32) -> anyhow::Result<()> {
-        anyhow::bail!("scrolling capture is not built on macOS yet")
+    pub fn wheel_down(notches: i32) -> anyhow::Result<()> {
+        input::wheel_down(notches)
     }
 }
 

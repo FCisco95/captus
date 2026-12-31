@@ -19,6 +19,7 @@ pub(crate) enum Action {
     Scroll,
     PasteQueue,
     ClearQueue,
+    LastRegion,
 }
 
 impl Action {
@@ -30,6 +31,7 @@ impl Action {
             Self::Record => crate::recording::toggle(app),
             Self::Scroll => crate::overlay::begin(app, Purpose::Scroll),
             Self::PasteQueue => crate::queue::paste_all(app),
+            Self::LastRegion => crate::overlay::repeat(app),
             Self::ClearQueue => {
                 crate::queue::clear(app);
                 Ok(())
@@ -42,7 +44,7 @@ impl Action {
 /// menu events must return at once, and these calls can take a while. Asking again while the same
 /// action is still running does nothing.
 pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
-    static BUSY: [AtomicBool; 7] = [const { AtomicBool::new(false) }; 7];
+    static BUSY: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
     struct Free(&'static AtomicBool);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -80,8 +82,8 @@ pub enum State {
     /// The same keys as another Captus action.
     Duplicate,
     Invalid,
-    /// Not built on this system.
-    Unsupported,
+    /// macOS has not been given the Accessibility permission yet.
+    NeedsPermission,
     Failed,
 }
 
@@ -99,7 +101,7 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 /// 0 nothing, otherwise an index into `ACTIONS` plus one.
 static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 
-const ACTIONS: [Action; 7] = [
+const ACTIONS: [Action; 8] = [
     Action::Region,
     Action::Fullscreen,
     Action::Text,
@@ -107,6 +109,7 @@ const ACTIONS: [Action; 7] = [
     Action::Scroll,
     Action::PasteQueue,
     Action::ClearQueue,
+    Action::LastRegion,
 ];
 
 fn mouse_action(button: u8) -> Option<Action> {
@@ -143,6 +146,7 @@ fn plan(keys: &Hotkeys) -> Vec<Planned> {
         ("record", Action::Record, &keys.record),
         ("scroll", Action::Scroll, &keys.scroll),
         ("text", Action::Text, &keys.text),
+        ("last_region", Action::LastRegion, &keys.last_region),
     ]
     .into_iter()
     .map(|(name, action, text)| {
@@ -205,6 +209,7 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         ("mouse_scroll", Action::Scroll, &keys.mouse_scroll),
         ("mouse_paste_queue", Action::PasteQueue, &keys.mouse_paste_queue),
         ("mouse_clear_queue", Action::ClearQueue, &keys.mouse_clear_queue),
+        ("mouse_last_region", Action::LastRegion, &keys.mouse_last_region),
     ];
     let mut map = [0u8; 3];
     for (_, action, value) in &mouse {
@@ -219,8 +224,8 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
     for (name, _, value) in mouse {
         let state = match button(value) {
             0 => State::Off,
-            _ if !cfg!(windows) => State::Unsupported,
             _ if hooked => State::Active,
+            _ if cfg!(target_os = "macos") => State::NeedsPermission,
             _ => State::Failed,
         };
         status.push(Status { name, state });
@@ -240,7 +245,6 @@ fn button(value: &str) -> u8 {
 /// What the hook does with one side button event (`button` is 1 or 2): keep it from other apps,
 /// and maybe run something. `kept` remembers the presses we swallowed, so their release is
 /// swallowed too, even if the settings changed in between.
-#[cfg(any(windows, test))]
 fn side_button(button: u8, down: bool, mapped: Option<Action>, kept: &mut u8) -> (bool, Option<Action>) {
     let bit = 1u8 << button;
     if !down {
@@ -272,6 +276,19 @@ pub fn hotkeys_pause(app: AppHandle) {
 #[tauri::command]
 pub fn hotkeys_resume(app: AppHandle) {
     resume(&app);
+}
+
+/// The side buttons started or stopped working: show it in the settings.
+#[cfg(target_os = "macos")]
+fn watching_changed(app: &AppHandle) {
+    use tauri::Emitter;
+    let on = input::start(app);
+    for status in STATUS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        if matches!(status.state, State::Active | State::NeedsPermission) && status.name.starts_with("mouse_") {
+            status.state = if on { State::Active } else { State::NeedsPermission };
+        }
+    }
+    let _ = app.emit("permissions-changed", ());
 }
 
 /// Register again if a recording left the shortcuts released.
@@ -454,14 +471,82 @@ mod input {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod input {
-    //! The side-button hook is not built on macOS yet. Untested.
+    //! What the watcher in `mac/input.rs` finds: the side buttons, the user's paste and Esc.
 
-    pub fn start(_app: &tauri::AppHandle) -> bool {
-        false
+    use super::{mouse_action, run, side_button, Action, PAUSED};
+    use crate::mac::input::{self, Key, Watcher};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Once, OnceLock};
+    use tauri::AppHandle;
+
+    enum Found {
+        Pressed(Action),
+        Pasted,
     }
 
+    static FOUND: OnceLock<Sender<Found>> = OnceLock::new();
+    static KEPT: AtomicU8 = AtomicU8::new(0);
+
+    fn tell(found: Found) {
+        if let Some(send) = FOUND.get() {
+            let _ = send.send(found);
+        }
+    }
+
+    fn on_button(button: u8, down: bool) -> bool {
+        let mut kept = KEPT.load(Ordering::SeqCst);
+        // While the settings window records a shortcut, the button must reach it.
+        let mapped = if PAUSED.load(Ordering::SeqCst) { None } else { mouse_action(button) };
+        let (swallow, action) = side_button(button, down, mapped, &mut kept);
+        KEPT.store(kept, Ordering::SeqCst);
+        if let Some(action) = action {
+            tell(Found::Pressed(action));
+        }
+        swallow
+    }
+
+    fn on_key(key: Key) -> bool {
+        match key {
+            Key::Paste => {
+                tell(Found::Pasted);
+                false
+            }
+            // Esc ends a scrolling capture, and stays with Captus instead of reaching the page.
+            Key::Escape => {
+                let ours = crate::scroll::is_running();
+                if ours {
+                    crate::scroll::stop();
+                }
+                ours
+            }
+        }
+    }
+
+    /// Start watching, once. False while the permission is missing.
+    pub fn start(app: &AppHandle) -> bool {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let (send, receive) = channel();
+            let _ = FOUND.set(send);
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                for found in receive {
+                    match found {
+                        Found::Pressed(action) => run(&handle, action, || {}),
+                        Found::Pasted => crate::queue::user_pasted(&handle),
+                    }
+                }
+            });
+            let handle = app.clone();
+            input::watch(Watcher { button: on_button, key: on_key }, move || super::watching_changed(&handle));
+        });
+        input::is_watching()
+    }
+
+    /// Opening a menu of the menu bar leaves the keyboard where it was.
     pub fn focus_last_app() {}
 }
 
@@ -475,7 +560,7 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_all_parse_and_differ() {
-        assert_eq!(states(&Hotkeys::default()), vec![None; 7]);
+        assert_eq!(states(&Hotkeys::default()), vec![None; 8]);
     }
 
     #[test]
@@ -488,7 +573,7 @@ mod tests {
         };
         assert_eq!(
             states(&keys),
-            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None]
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None]
         );
     }
 

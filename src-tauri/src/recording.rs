@@ -1,38 +1,49 @@
 //! Recording a rectangle of the screen to MP4 or GIF. Owner: the recording builder.
 //! Frontend: src/recorder/ (recorder.html), label `recorder` (a small stop bar).
 //!
-//! The work is done by the `ffmpeg` program found on PATH (`gdigrab` on Windows). No audio yet.
-//! macOS is not built: `start` says so. Nothing on macOS has been compiled or tested.
+//! On Windows the work is done by the `ffmpeg` program found on PATH (`gdigrab`). On macOS the
+//! system records by itself (`mac/record.rs`) and ffmpeg is only needed for GIF. No audio yet.
 //!
 //! Events: `recording-changed` (payload `Status`), `recording-finished` (payload the file path).
-
-#![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::capture::Rect;
 use anyhow::Context;
 use serde::Serialize;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(windows)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(windows)]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 const BAR_LABEL: &str = "recorder";
 /// Sizes of the stop bar in logical pixels: the small timer bar, and the wider one for errors.
 const BAR_SIZE: (f64, f64) = (196.0, 36.0);
 const MESSAGE_SIZE: (f64, f64) = (380.0, 84.0);
 const BAR_GAP: f64 = 8.0;
+#[cfg(target_os = "macos")]
+const MENU_BAR: f64 = 38.0;
 const MIN_SIDE: u32 = 16;
 const GIF_FPS: &str = "12.5";
 const GIF_MAX_WIDTH: u32 = 960;
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const DONE_VISIBLE: Duration = Duration::from_millis(2500);
+#[cfg(windows)]
 const NOT_FOUND: &str = "ffmpeg was not found. Install it with: winget install Gyan.FFmpeg, then restart Captus.";
+#[cfg(target_os = "macos")]
+const NOT_FOUND: &str = "ffmpeg was not found. Install it with: brew install ffmpeg";
+
+/// What records the screen: `ended`, `why` and `quit` are the same on both systems.
+#[cfg(windows)]
+type Engine = Ffmpeg;
+#[cfg(target_os = "macos")]
+type Engine = crate::mac::record::Recording;
 
 /// What the stop bar shows.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -54,7 +65,7 @@ pub enum Status {
 }
 
 struct Active {
-    ffmpeg: Ffmpeg,
+    engine: Engine,
     output: PathBuf,
     gif: bool,
     started: Instant,
@@ -183,9 +194,6 @@ pub fn recording_dismiss(app: AppHandle) {
 // ---- running a recording ----
 
 fn launch(app: &AppHandle, rect: Rect) -> anyhow::Result<Active> {
-    if !cfg!(windows) {
-        anyhow::bail!("Screen recording is not built on macOS yet");
-    }
     let rect = even_rect(rect)?;
     let config = crate::config::get(app).recording;
     let dir = if config.save_dir.trim().is_empty() {
@@ -198,37 +206,46 @@ fn launch(app: &AppHandle, rect: Rect) -> anyhow::Result<Active> {
         ["mp4", "gif"].iter().any(|ext| dir.join(format!("{stem}.{ext}")).exists())
     });
     let output = dir.join(format!("{stem}.mp4"));
-    let ffmpeg = Ffmpeg::spawn(record_args(rect, config.fps, &output), Stdio::piped())?;
-    Ok(Active { ffmpeg, output, gif: config.format.eq_ignore_ascii_case("gif"), started: Instant::now() })
+    let gif = config.format.eq_ignore_ascii_case("gif");
+    // Better now than after the user has recorded something.
+    #[cfg(target_os = "macos")]
+    anyhow::ensure!(!gif || ffmpeg_program().is_some(), NOT_FOUND);
+    #[cfg(windows)]
+    let engine = Ffmpeg::spawn(record_args(rect, config.fps, &output), Stdio::piped())?;
+    #[cfg(target_os = "macos")]
+    let engine = Engine::start(rect, config.fps, &output)?;
+    Ok(Active { engine, output, gif, started: Instant::now() })
 }
 
-/// Notice when ffmpeg ends on its own (bad rectangle, display change, locked screen).
+/// Notice when the recording ends on its own (bad rectangle, display change, locked screen).
 fn watch(app: AppHandle, session: u64) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(250));
         let recorder = app.state::<Recorder>();
-        let (active, status) = {
+        let active = {
             let mut inner = lock(&recorder.inner);
             if inner.session != session {
                 return;
             }
             let Some(active) = inner.active.as_mut() else { return };
-            let Ok(Some(status)) = active.ffmpeg.child.try_wait() else { continue };
+            if !active.engine.ended() {
+                continue;
+            }
             let Some(active) = inner.active.take() else { return };
-            (active, status)
+            active
         };
-        let why = active.ffmpeg.report(status).err().map(|e| format!("{e:#}")).unwrap_or_default();
+        let why = active.engine.why();
         publish(&app, session, Status::Failed { message: format!("Recording stopped by itself. {why}") });
         return;
     });
 }
 
 fn finish(app: &AppHandle, session: u64, active: Active) {
-    let Active { ffmpeg, output, gif, .. } = active;
+    let Active { engine, output, gif, .. } = active;
     let stopped = {
         let recorder = app.state::<Recorder>();
         let _finishing = lock(&recorder.finishing);
-        ffmpeg.quit(STOP_TIMEOUT)
+        engine.quit(STOP_TIMEOUT)
     };
     if let Err(e) = stopped {
         let message = format!("The recording may be damaged: {}. {e:#}", output.display());
@@ -270,7 +287,7 @@ fn finish_on_exit(app: &AppHandle) {
     let Some(recorder) = app.try_state::<Recorder>() else { return };
     let active = lock(&recorder.inner).active.take();
     if let Some(active) = active {
-        let _ = active.ffmpeg.quit(Duration::from_secs(10));
+        let _ = active.engine.quit(Duration::from_secs(10));
     }
     drop(lock(&recorder.finishing));
 }
@@ -356,6 +373,41 @@ fn show_bar(app: &AppHandle, status: &Status, rect: Rect) -> anyhow::Result<()> 
     };
     // A bar the user dragged stays where it is while the file is being saved.
     if created || matches!(status, Status::Recording { .. } | Status::Failed { .. }) {
+        place_window(&window, status, rect)?;
+    }
+    window.show()?;
+    Ok(())
+}
+
+fn bar_size(status: &Status) -> (f64, f64) {
+    if matches!(status, Status::Failed { .. }) { MESSAGE_SIZE } else { BAR_SIZE }
+}
+
+/// In points on macOS, where Tauri's pixels go wrong between screens of different scale.
+#[cfg(target_os = "macos")]
+fn place_window(window: &WebviewWindow, status: &Status, rect: Rect) -> anyhow::Result<()> {
+    use crate::mac;
+    use objc2_core_foundation::{CGRect, CGSize};
+    let screens = mac::screens()?;
+    let areas: Vec<Area> = screens
+        .iter()
+        .map(|s| {
+            // The menu bar has a height of its own on every screen; the Dock may be crossed.
+            let (r, top) = (s.pixels(), (MENU_BAR * s.scale).round() as i32);
+            Area { x: r.x, y: r.y + top, width: r.width, height: r.height.saturating_sub(top as u32) }
+        })
+        .collect();
+    let scale = screens.get(area_index(rect, &areas)).map_or(1.0, |s| s.scale);
+    let (width, height) = bar_size(status);
+    let px = |v: f64| (v * scale).round() as u32;
+    let (x, y) = place_bar(rect, &areas, (px(width), px(height)), px(BAR_GAP));
+    let frame = CGRect::new(mac::to_points(&screens, x, y), CGSize::new(width, height));
+    mac::with_window(window, move |w, _| mac::set_frame(w, frame));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn place_window(window: &WebviewWindow, status: &Status, rect: Rect) -> anyhow::Result<()> {
         let monitors = window.available_monitors()?;
         let areas: Vec<Area> = monitors
             .iter()
@@ -365,7 +417,7 @@ fn show_bar(app: &AppHandle, status: &Status, rect: Rect) -> anyhow::Result<()> 
             })
             .collect();
         let scale = monitors.get(area_index(rect, &areas)).map_or(1.0, |m| m.scale_factor());
-        let logical = if matches!(status, Status::Failed { .. }) { MESSAGE_SIZE } else { BAR_SIZE };
+        let logical = bar_size(status);
         let px = |v: f64| (v * scale).round() as u32;
         let (width, height) = (px(logical.0), px(logical.1));
         let (x, y) = place_bar(rect, &areas, (width, height), px(BAR_GAP));
@@ -373,8 +425,6 @@ fn show_bar(app: &AppHandle, status: &Status, rect: Rect) -> anyhow::Result<()> 
         window.set_position(PhysicalPosition::new(x, y))?;
         window.set_size(PhysicalSize::new(width, height))?;
         window.set_position(PhysicalPosition::new(x, y))?;
-    }
-    window.show()?;
     Ok(())
 }
 
@@ -394,9 +444,14 @@ fn exclude_from_capture(window: &WebviewWindow) {
     }
 }
 
-#[cfg(not(windows))]
+/// Captus leaves its own panels out of its recordings; this asks the same of other recorders.
+#[cfg(target_os = "macos")]
 fn exclude_from_capture(window: &WebviewWindow) {
     let _ = window.set_content_protected(true);
+    crate::mac::with_window(window, |w, _| {
+        crate::mac::float_everywhere(w, objc2_app_kit::NSStatusWindowLevel);
+        crate::mac::never_activate(w);
+    });
 }
 
 // ---- the ffmpeg process ----
@@ -410,9 +465,24 @@ struct Ffmpeg {
     _job: Option<job::Job>,
 }
 
+/// On Windows the system looks on PATH. An app started from the Finder gets no PATH from the shell,
+/// so on macOS look where Homebrew and MacPorts put it too.
+fn ffmpeg_program() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return Some("ffmpeg".into());
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .chain(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from))
+            .map(|dir| dir.join("ffmpeg"))
+            .find(|file| file.is_file())
+    }
+}
+
 impl Ffmpeg {
     fn spawn(args: Vec<OsString>, stdin: Stdio) -> anyhow::Result<Self> {
-        let mut command = Command::new("ffmpeg");
+        let mut command = Command::new(ffmpeg_program().context(NOT_FOUND)?);
         command.args(args).stdin(stdin).stdout(Stdio::null()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
@@ -438,7 +508,19 @@ impl Ffmpeg {
         })
     }
 
+    /// True when ffmpeg has ended by itself.
+    #[cfg(windows)]
+    fn ended(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    #[cfg(windows)]
+    fn why(self) -> String {
+        self.wait().err().map(|e| format!("{e:#}")).unwrap_or_default()
+    }
+
     /// Ask ffmpeg to end with "q" so the file is finalised. Kill it only after `timeout`.
+    #[cfg(windows)]
     fn quit(mut self, timeout: Duration) -> anyhow::Result<()> {
         if let Some(mut stdin) = self.child.stdin.take() {
             // A failed write means ffmpeg has already ended; its exit status tells the rest.
@@ -562,6 +644,7 @@ fn os_args(args: &[&str]) -> Vec<OsString> {
 }
 
 /// `rect` must already have even sides. Offsets are negative left of or above the primary screen.
+#[cfg(any(windows, test))]
 fn record_args(rect: Rect, fps: u32, output: &Path) -> Vec<OsString> {
     let fps = fps.clamp(1, 60).to_string();
     let (x, y) = (rect.x.to_string(), rect.y.to_string());
@@ -623,10 +706,18 @@ fn local_time() -> LocalTime {
     LocalTime { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
 }
 
-/// Never reached: `launch` refuses to record outside Windows.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn local_time() -> LocalTime {
-    LocalTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
+    use chrono::{Datelike, Timelike};
+    let t = chrono::Local::now();
+    LocalTime {
+        year: t.year() as u16,
+        month: t.month() as u16,
+        day: t.day() as u16,
+        hour: t.hour() as u16,
+        minute: t.minute() as u16,
+        second: t.second() as u16,
+    }
 }
 
 fn file_stem(t: LocalTime) -> String {
@@ -782,7 +873,25 @@ mod tests {
         assert_eq!(last_line("".as_bytes()), "");
     }
 
+    /// Records a second of the top-left corner and makes a GIF of it, then deletes both.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs ffmpeg and the Screen Recording permission"]
+    fn records_and_converts_to_gif() {
+        let dir = std::env::temp_dir().join(format!("captus-test-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp4 = dir.join("clip.mp4");
+        let engine = Engine::start(rect(0, 0, 640, 400), 30, &mp4).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let gif = engine.quit(Duration::from_secs(10)).and_then(|()| convert_to_gif(&mp4));
+        let header = gif.as_ref().ok().map(|g| std::fs::read(g).unwrap()[..6].to_vec());
+        std::fs::remove_dir_all(&dir).unwrap();
+        gif.unwrap();
+        assert_eq!(header.unwrap(), b"GIF89a");
+    }
+
     /// Records two seconds of the top-left corner, converts it to GIF, then deletes both.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs ffmpeg and a real Windows desktop"]
     fn records_two_seconds_and_converts_to_gif() {

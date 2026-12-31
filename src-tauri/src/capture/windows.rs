@@ -2,7 +2,9 @@
 //! panels, so this asks Windows directly. Runs in a per-monitor DPI aware process, so every
 //! rectangle is in physical pixels.
 
-use super::{Rect, Target, WindowInfo};
+use super::{MonitorInfo, Rect, Target, WindowInfo};
+use anyhow::Context;
+use image::RgbaImage;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows::core::{BOOL, PWSTR};
@@ -168,4 +170,68 @@ pub fn targets() -> anyhow::Result<Vec<Target>> {
             Target { rect, panels }
         })
         .collect())
+}
+
+// ---- screens, through xcap
+
+fn info(m: &xcap::Monitor) -> anyhow::Result<MonitorInfo> {
+    Ok(MonitorInfo {
+        id: m.id()?,
+        name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
+        x: m.x()?,
+        y: m.y()?,
+        width: m.width()?,
+        height: m.height()?,
+        scale: m.scale_factor().unwrap_or(1.0),
+        primary: m.is_primary().unwrap_or(false),
+    })
+}
+
+/// Screens have no transparency, but Windows may leave the alpha byte at 0.
+fn opaque(mut image: RgbaImage) -> RgbaImage {
+    for pixel in image.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    image
+}
+
+pub fn monitors() -> anyhow::Result<Vec<MonitorInfo>> {
+    xcap::Monitor::all()?.iter().map(info).collect()
+}
+
+pub fn grab_monitor(id: u32) -> anyhow::Result<RgbaImage> {
+    let all = xcap::Monitor::all()?;
+    let monitor = all.iter().find(|m| m.id().is_ok_and(|i| i == id)).context("that screen is gone")?;
+    monitor.capture_image().map(opaque).context("could not read the screen")
+}
+
+pub fn grab_all() -> anyhow::Result<Vec<(MonitorInfo, RgbaImage)>> {
+    xcap::Monitor::all()?
+        .iter()
+        .map(|monitor| {
+            let image = opaque(monitor.capture_image().context("could not read the screen")?);
+            let mut info = info(monitor)?;
+            (info.width, info.height) = image.dimensions();
+            Ok((info, image))
+        })
+        .collect()
+}
+
+pub fn grab_rect(rect: Rect) -> anyhow::Result<RgbaImage> {
+    let mut parts = Vec::new();
+    let mut desktop = Vec::new();
+    for monitor in xcap::Monitor::all()? {
+        let info = info(&monitor)?;
+        desktop.push(info.rect());
+        let Some(part) = rect.intersect(&info.rect()) else { continue };
+        let image = monitor
+            .capture_region((part.x - info.x) as u32, (part.y - info.y) as u32, part.width, part.height)
+            .map(opaque)
+            .context("could not read the screen")?;
+        if part == rect {
+            return Ok(image);
+        }
+        parts.push((MonitorInfo { x: part.x, y: part.y, width: part.width, height: part.height, ..info }, image));
+    }
+    super::join(parts, desktop, rect)
 }

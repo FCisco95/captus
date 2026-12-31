@@ -275,11 +275,22 @@ function pick(p: Point): Rect | null {
   return around[level - 1];
 }
 
+/** A wheel sends one event per notch, a trackpad many small ones per swipe: add those up. */
+const STEP_TURN = navigator.userAgent.includes("Mac") ? 8 : 0;
+const STEP_PAUSE = navigator.userAgent.includes("Mac") ? 180 : 0; // ms
+let turned = 0;
+let steppedAt = 0;
+
 addEventListener(
   "wheel",
   (e) => {
-    if (!open || !painted || mode !== "hover" || !pointer) return;
-    level = Math.max(0, level + (e.deltaY < 0 ? 1 : -1));
+    if (!open || !painted || mode !== "hover" || !pointer || e.deltaY === 0) return;
+    // A turn the other way starts over.
+    turned = Math.sign(turned) === Math.sign(e.deltaY) ? turned + e.deltaY : e.deltaY;
+    if (Math.abs(turned) < STEP_TURN || e.timeStamp - steppedAt < STEP_PAUSE) return;
+    level = Math.max(0, level + (turned < 0 ? 1 : -1));
+    turned = 0;
+    steppedAt = e.timeStamp;
     track(pointer);
   },
   { passive: true },
