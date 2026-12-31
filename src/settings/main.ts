@@ -8,7 +8,7 @@ import appIcon from "../../src-tauri/icons/64x64.png";
 import "./style.css";
 
 type ShortcutName =
-  | "region" | "last_region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll";
+  | "region" | "last_region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll" | "bring_back";
 type MouseName = `mouse_${ShortcutName}`;
 const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
 const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
@@ -37,6 +37,7 @@ interface Config {
     pill: "full" | "mini" | "hidden";
   };
   recording: { fps: number; format: string; save_dir: string };
+  agent: { allow: boolean };
   capture: { detect_windows: boolean; magnifier: boolean; pixel_panels: boolean; split_tall: boolean };
 }
 
@@ -444,6 +445,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
         shortcutRow("record", "Record or stop"),
         shortcutRow("paste_queue", "Paste queue"),
         shortcutRow("clear_queue", "Clear queue"),
+        shortcutRow("bring_back", "Bring back last shots"),
       ),
       note(
         "Click a field, then press keys or a mouse side button. Esc cancels. If your mouse software turns a button into a keystroke, that keystroke is recorded instead.",
@@ -564,6 +566,25 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
   },
   ...(isMac()
     ? [
+        {
+          title: "Claude",
+          sub: "Screenshots for Claude Code and other tools on this Mac.",
+          icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
+          body: [
+            group(
+              "",
+              toggle(
+                "Let Claude take screenshots",
+                "Any program you run can then see the screen through the captus command. The menu bar says so each time.",
+                (c) => c.agent.allow,
+                (c, on) => (c.agent.allow = on),
+              ),
+            ),
+            note(
+              "Claude can take a screen, a window or an area, read the text in it, ask you to point at something, and fetch the shots in your queue. For the list of commands, run: captus help",
+            ),
+          ],
+        },
         {
           title: "Permissions",
           sub: "What macOS asks you to allow. Nothing leaves this Mac.",

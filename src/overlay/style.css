@@ -137,3 +137,19 @@ body {
   padding: 6px 0;
   text-align: center;
 }
+
+/* The question of an AI tool. Below the notch and the menu bar. */
+#asked {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 70vw;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgb(5 8 7 / 88%);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1.35;
+  pointer-events: none;
+}

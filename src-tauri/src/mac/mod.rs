@@ -22,6 +22,7 @@ use objc2_core_graphics::{
     CGMainDisplayID,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+use std::sync::atomic::{AtomicI32, Ordering};
 use tauri::WebviewWindow;
 
 // ---- screens and coordinates
@@ -179,6 +180,29 @@ pub fn front_bundle() -> String {
         .and_then(|a| a.bundleIdentifier())
         .map(|id| id.to_string())
         .unwrap_or_default()
+}
+
+/// The app that had the keyboard before a window of Captus took it.
+static BEFORE: AtomicI32 = AtomicI32::new(0);
+
+/// Call before the settings or the editor opens.
+pub fn remember_front() {
+    let front = front_app();
+    if front != own_pid() {
+        BEFORE.store(front, Ordering::SeqCst);
+    }
+}
+
+/// Call when one of them has closed. An app without a Dock icon keeps the keyboard even with no
+/// window left, so the user's next paste would go nowhere.
+pub fn return_front() {
+    std::thread::spawn(|| {
+        // The window list follows a moment later.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if front_app() == own_pid() && !has_ordinary_window() {
+            activate(BEFORE.swap(0, Ordering::SeqCst));
+        }
+    });
 }
 
 /// True while the settings or the editor is on screen.

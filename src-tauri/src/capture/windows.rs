@@ -148,7 +148,7 @@ pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
         .map(|(hwnd, r)| {
             let pid = pid(hwnd);
             let app = apps.entry(pid).or_insert_with(|| app_name(pid)).clone();
-            WindowInfo { title: title(hwnd), app, x: r.x, y: r.y, width: r.width, height: r.height }
+            WindowInfo { id: 0, title: title(hwnd), app, x: r.x, y: r.y, width: r.width, height: r.height }
         })
         .collect())
 }

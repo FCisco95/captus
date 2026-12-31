@@ -49,6 +49,16 @@ impl From<&Shot> for ShotMeta {
 pub struct Store {
     next: AtomicU64,
     shots: Mutex<Vec<Shot>>,
+    /// The shots that left the queue last, packed as PNG, so a paste into the wrong place can be
+    /// repeated. In memory, like the queue.
+    gone: Arc<Mutex<Vec<Packed>>>,
+}
+
+struct Packed {
+    id: u64,
+    png: Vec<u8>,
+    created_ms: i64,
+    origin: Origin,
 }
 
 impl Store {
@@ -85,7 +95,51 @@ impl Store {
     }
 
     pub fn clear(&self) {
-        self.lock().clear();
+        let ids: Vec<u64> = self.lock().iter().map(|s| s.id).collect();
+        self.retire(&ids);
+    }
+
+    /// Take shots out of the queue, and remember them for `bring_back`.
+    pub fn retire(&self, ids: &[u64]) {
+        let left: Vec<Shot> = {
+            let mut shots = self.lock();
+            let (left, stay) = shots.drain(..).partition(|s| ids.contains(&s.id));
+            *shots = stay;
+            left
+        };
+        if left.is_empty() {
+            return;
+        }
+        let gone = self.gone.clone();
+        let (locked, ready) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Held while packing: a `bring_back` right after waits for it.
+            let mut gone = gone.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = locked.send(());
+            *gone = left
+                .iter()
+                .filter_map(|s| {
+                    let png = png_bytes(&s.image).ok()?;
+                    Some(Packed { id: s.id, png, created_ms: s.created_ms, origin: s.origin })
+                })
+                .collect();
+        });
+        let _ = ready.recv();
+    }
+
+    /// Put the shots that left last back at the front of the queue. Returns how many.
+    pub fn bring_back(&self) -> usize {
+        let packed = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|e| e.into_inner()));
+        let back: Vec<Shot> = packed
+            .iter()
+            .filter_map(|p| {
+                let image = image::load_from_memory_with_format(&p.png, image::ImageFormat::Png).ok()?.to_rgba8();
+                Some(Shot { id: p.id, image: Arc::new(image), created_ms: p.created_ms, origin: p.origin })
+            })
+            .collect();
+        let count = back.len();
+        self.lock().splice(0..0, back);
+        count
     }
 
     pub fn all(&self) -> Vec<Shot> {
@@ -136,10 +190,9 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
         let copy = image.clone();
         std::thread::spawn(move || {
             let dir = std::path::PathBuf::from(save_dir);
-            let saved = std::fs::create_dir_all(&dir)
-                .map_err(anyhow::Error::from)
-                .and_then(|_| png_bytes(&copy))
-                .and_then(|png| Ok(std::fs::write(dir.join(format!("Captus {}.png", now_ms())), png)?));
+            // The same names as files saved from the editor.
+            let taken = crate::editor::local_time(now_ms());
+            let saved = png_bytes(&copy).and_then(|png| Ok(crate::editor::write_new(&dir, taken, &png)?));
             if let Err(e) = saved {
                 log::warn!("saving the capture failed: {e:#}");
             }
@@ -202,5 +255,11 @@ mod tests {
         assert!(!store.remove(a));
         store.clear();
         assert!(store.is_empty());
+        let c = store.add(RgbaImage::new(4, 4), Origin::Region);
+        assert_eq!(store.bring_back(), 1);
+        assert_eq!(store.metas().iter().map(|m| (m.id, m.width)).collect::<Vec<_>>(), vec![(b, 3), (c, 4)]);
+        assert_eq!(store.bring_back(), 0);
+        store.retire(&[c]);
+        assert_eq!(store.metas().iter().map(|m| m.id).collect::<Vec<_>>(), vec![b]);
     }
 }

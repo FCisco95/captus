@@ -86,6 +86,8 @@ fn show(app: &AppHandle, image: (u32, u32)) -> anyhow::Result<()> {
     }
     // A webview that is still loading misses this and asks `editor_current` instead.
     app.emit_to(LABEL, "editor-load", WANTED.load(Ordering::SeqCst))?;
+    #[cfg(target_os = "macos")]
+    crate::mac::remember_front();
     window.unminimize()?;
     window.show()?;
     window.set_focus()?;
@@ -128,6 +130,13 @@ pub async fn editor_open(app: AppHandle, id: u64) -> Result<(), String> {
 }
 
 /// The shot the window should be showing, for a webview that has only just loaded.
+/// The page hides its own window; then the keyboard goes back to the app the user was in.
+#[tauri::command]
+pub fn editor_closed() {
+    #[cfg(target_os = "macos")]
+    crate::mac::return_front();
+}
+
 #[tauri::command]
 pub fn editor_current() -> Option<u64> {
     Some(WANTED.load(Ordering::SeqCst)).filter(|&id| id != 0)
@@ -176,11 +185,7 @@ pub async fn editor_export(app: AppHandle, request: Request<'_>) -> Result<Strin
     let dir = export_dir(&save_dir, app.path().picture_dir().ok())
         .ok_or("Could not find the Pictures folder. Set a save folder in settings.")?;
     let taken_ms = core::store(&app).get(id).map_or_else(core::now_ms, |shot| shot.created_ms);
-    let taken = chrono::DateTime::from_timestamp_millis(taken_ms)
-        .unwrap_or_default()
-        .with_timezone(&chrono::Local)
-        .naive_local();
-    write_new(&dir, taken, &png)
+    write_new(&dir, local_time(taken_ms), &png)
         .map(|path| path.display().to_string())
         .map_err(|e| format!("Could not write the file: {e}"))
 }
@@ -211,11 +216,15 @@ fn decode(png: &[u8]) -> Result<RgbaImage, String> {
 }
 
 /// The configured save folder, or Pictures/Captus when none is set.
-fn export_dir(save_dir: &str, pictures: Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn export_dir(save_dir: &str, pictures: Option<PathBuf>) -> Option<PathBuf> {
     match save_dir.trim() {
         "" => pictures.map(|p| p.join("Captus")),
         dir => Some(PathBuf::from(dir)),
     }
+}
+
+pub(crate) fn local_time(ms: i64) -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&chrono::Local).naive_local()
 }
 
 /// "Captus 2026-12-30 14.05.33.png", then "... (2).png" for the next one with the same time.
@@ -227,8 +236,25 @@ fn export_name(taken: chrono::NaiveDateTime, attempt: u32) -> String {
     }
 }
 
+/// The newest saved shots in a folder, newest first. Only files Captus named.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn saved(dir: &Path, count: usize) -> Vec<PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| {
+            let name = f.file_name().to_string_lossy().to_string();
+            name.starts_with("Captus ") && name.ends_with(".png")
+        })
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+    files.into_iter().take(count).map(|(_, path)| path).collect()
+}
+
 /// Write to the first free name. Never overwrites a file.
-fn write_new(dir: &Path, taken: chrono::NaiveDateTime, bytes: &[u8]) -> std::io::Result<PathBuf> {
+pub(crate) fn write_new(dir: &Path, taken: chrono::NaiveDateTime, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     for attempt in 1..1000 {
         let path = dir.join(export_name(taken, attempt));

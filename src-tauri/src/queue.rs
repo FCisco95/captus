@@ -78,6 +78,13 @@ pub fn clear(app: &AppHandle) {
     crate::core::changed(app);
 }
 
+/// The last pasted or cleared shots return to the queue, ready to paste again.
+pub fn bring_back(app: &AppHandle) {
+    if crate::core::store(app).bring_back() > 0 {
+        crate::core::changed(app);
+    }
+}
+
 #[tauri::command]
 pub fn queue_paste_all(app: AppHandle) {
     start(&app, true);
@@ -170,10 +177,7 @@ pub fn user_pasted(app: &AppHandle) {
     std::thread::spawn(move || {
         // The app being pasted into reads the clipboard after this key press.
         std::thread::sleep(Duration::from_millis(1500));
-        let store = crate::core::store(&app);
-        for id in ids {
-            store.remove(id);
-        }
+        crate::core::store(&app).retire(&ids);
         crate::core::changed(&app);
     });
 }
@@ -241,10 +245,7 @@ fn paste(app: &AppHandle, send_keys: bool) -> anyhow::Result<bool> {
 
     // Only what was pasted: a shot taken while pasting stays. Copying alone removes nothing.
     if send_keys && settings.clear_after {
-        let store = crate::core::store(app);
-        for shot in &shots {
-            store.remove(shot.id);
-        }
+        crate::core::store(app).retire(&shots.iter().map(|s| s.id).collect::<Vec<_>>());
         crate::core::changed(app);
     }
     Ok(true)

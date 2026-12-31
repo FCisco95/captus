@@ -4,7 +4,7 @@ Captus: screenshot, queue and paste tool for Windows and macOS (Tauri 2, Rust, T
 
 ## Rules that always hold
 - No network code, no uploads, no telemetry. Screenshots can show confidential client screens.
-- Never log or store image content, clipboard content or recognised text. Shots stay in memory; temp files are wiped.
+- Never log or store image content, clipboard content or recognised text. Shots stay in memory and temp files are wiped, unless the user turned on a save folder. The `captus` command (`agent.rs`) is off by default and talks over a local socket file, never a network.
 - Take ideas from ShareX, Shottr and CleanShot, never code. Do not read ShareX source (GPL-3.0).
 - Only `main`. No branches, worktrees or pull requests. Commit only the paths you changed.
 - Ask before publishing a release, signing anything, or spending money.

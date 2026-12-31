@@ -147,6 +147,41 @@ fn shoot_once(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
     let wide = Rect::from_corners(whole.x + x0, whole.y + y0, whole.x + x1, whole.y + y1);
 
     let filter = display_filter(screen.id)?;
+    // SAFETY: plain setters.
+    let settings = unsafe {
+        let settings = SCStreamConfiguration::new();
+        if wide != whole {
+            settings.setSourceRect(screen.local_points(wide));
+        }
+        settings.setWidth(wide.width as usize);
+        settings.setHeight(wide.height as usize);
+        settings
+    };
+    let image = picture(&filter, &settings)?;
+    if wide == part {
+        return Ok(image);
+    }
+    let (left, top) = ((part.x - wide.x) as u32, (part.y - wide.y) as u32);
+    Ok(image::imageops::crop_imm(&image, left, top, part.width, part.height).to_image())
+}
+
+pub fn grab_window(window: &WindowInfo) -> anyhow::Result<RgbaImage> {
+    anyhow::ensure!(mac::permissions::screen(), NO_PERMISSION);
+    let content = content()?;
+    // SAFETY: plain reads, constructors and setters.
+    unsafe {
+        let found = content.windows().iter().find(|w| w.windowID() == window.id).context("that window is gone")?;
+        let filter = SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &found);
+        let settings = SCStreamConfiguration::new();
+        settings.setWidth(window.width as usize);
+        settings.setHeight(window.height as usize);
+        settings.setIgnoreShadowsSingleWindow(true);
+        picture(&filter, &settings)
+    }
+}
+
+/// Take one picture and wait for it.
+fn picture(filter: &SCContentFilter, settings: &SCStreamConfiguration) -> anyhow::Result<RgbaImage> {
     let (send, receive) = channel();
     let block = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
         // SAFETY: null or live for the length of this call.
@@ -158,25 +193,14 @@ fn shoot_once(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
     });
     // SAFETY: plain setters, and a block with the documented signature.
     unsafe {
-        let settings = SCStreamConfiguration::new();
-        if wide != whole {
-            settings.setSourceRect(screen.local_points(wide));
-        }
-        settings.setWidth(wide.width as usize);
-        settings.setHeight(wide.height as usize);
         settings.setShowsCursor(false);
         settings.setColorSpaceName(kCGColorSpaceSRGB);
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &settings, Some(&block));
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(filter, settings, Some(&block));
     }
-    let image = receive
+    receive
         .recv_timeout(WAIT)
         .context("macOS did not deliver the screen in time")?
-        .map_err(|e| anyhow::anyhow!("could not read the screen: {e}"))?;
-    if wide == part {
-        return Ok(image);
-    }
-    let (left, top) = ((part.x - wide.x) as u32, (part.y - wide.y) as u32);
-    Ok(image::imageops::crop_imm(&image, left, top, part.width, part.height).to_image())
+        .map_err(|e| anyhow::anyhow!("could not read the screen: {e}"))
 }
 
 /// The bytes of an image as opaque RGBA rows without padding.
@@ -318,6 +342,7 @@ pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
         }
         let r = mac::rect_to_virtual(&screens, r);
         out.push(WindowInfo {
+            id: number(&window, "kCGWindowNumber").unwrap_or(0.0) as u32,
             title: text(&window, "kCGWindowName"),
             app,
             x: r.x,

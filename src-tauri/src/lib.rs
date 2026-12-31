@@ -1,5 +1,6 @@
 //! Captus: capture, queue and paste screenshots. Module map and owners: docs/ARCHITECTURE.md.
 
+pub mod agent;
 pub mod capture;
 pub mod clipboard;
 pub mod config;
@@ -49,7 +50,7 @@ pub fn run() {
             let handle = app.handle().clone();
             app.manage(config::ConfigState(std::sync::Mutex::new(config::load(&handle))));
             // Each module starts itself. A module that fails to start is logged and the rest go on.
-            let starts: [(&str, fn(&tauri::AppHandle) -> anyhow::Result<()>); 7] = [
+            let starts: [(&str, fn(&tauri::AppHandle) -> anyhow::Result<()>); 8] = [
                 ("tray", tray::init),
                 ("hotkeys", hotkeys::init),
                 ("overlay", overlay::init),
@@ -57,6 +58,7 @@ pub fn run() {
                 ("editor", editor::init),
                 ("recording", recording::init),
                 ("ocr", ocr::init),
+                ("agent", agent::init),
             ];
             for (name, start) in starts {
                 if let Err(e) = start(&handle) {
@@ -93,6 +95,7 @@ pub fn run() {
             // [commands:editor] editor.rs
             editor::editor_open,
             editor::editor_current,
+            editor::editor_closed,
             editor::editor_save,
             editor::editor_copy,
             editor::editor_export,

@@ -11,6 +11,7 @@ use anyhow::Context;
 use image::RgbaImage;
 use serde::Serialize;
 use std::collections::HashSet;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -32,6 +33,8 @@ pub enum Purpose {
     Record,
     /// Scroll that rectangle down and join what passes into one tall picture.
     Scroll,
+    /// An AI tool asked the user to point at something (`agent.rs`).
+    Ask,
 }
 
 /// One use of the overlay, from the frozen screens to confirm or cancel.
@@ -45,6 +48,14 @@ struct Session {
     ready: HashSet<usize>,
     /// The window that had the keyboard before, so a paste right after lands there.
     previous: isize,
+    ask: Option<Question>,
+}
+
+/// What an AI tool wants to see, and where the picture goes. Dropped without one if the user
+/// presses Esc.
+struct Question {
+    message: String,
+    picked: Sender<RgbaImage>,
 }
 
 #[derive(Default)]
@@ -54,6 +65,7 @@ struct Inner {
     opening: bool,
     session: Option<Session>,
     last: Option<Rect>,
+    question: Option<Question>,
 }
 
 #[derive(Default)]
@@ -76,6 +88,7 @@ struct Open {
     cursor: (i32, i32),
     purpose: Purpose,
     magnifier: bool,
+    message: String,
 }
 
 fn label(index: usize) -> String {
@@ -145,7 +158,7 @@ fn cover(window: &WebviewWindow, monitor: &MonitorInfo) -> anyhow::Result<()> {
 }
 
 /// The pointer in pixels of the virtual desktop.
-fn pointer(_app: &AppHandle) -> anyhow::Result<(i32, i32)> {
+pub(crate) fn pointer(_app: &AppHandle) -> anyhow::Result<(i32, i32)> {
     #[cfg(target_os = "macos")]
     return crate::mac::cursor();
     #[cfg(windows)]
@@ -177,7 +190,10 @@ pub fn begin(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
     std::thread::spawn(move || {
         if let Err(e) = open(&app, purpose) {
             log::warn!("could not open the overlay: {e:#}");
-            state(&app).opening = false;
+            let mut inner = state(&app);
+            inner.opening = false;
+            inner.question = None;
+            drop(inner);
             finish(&app, None);
         }
     });
@@ -210,8 +226,9 @@ fn open(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
         inner.next += 1;
         inner.opening = false;
         let id = inner.next;
+        let ask = inner.question.take();
         inner.session =
-            Some(Session { id, purpose, screens, picks, cursor, ready: HashSet::new(), previous });
+            Some(Session { id, purpose, screens, picks, cursor, ready: HashSet::new(), previous, ask });
         id
     };
     for (index, monitor) in monitors.iter().enumerate() {
@@ -249,6 +266,7 @@ fn payload(app: &AppHandle, index: usize) -> Option<Open> {
         cursor: session.cursor,
         purpose: session.purpose,
         magnifier,
+        message: session.ask.as_ref().map(|q| q.message.clone()).unwrap_or_default(),
     })
 }
 
@@ -273,6 +291,29 @@ fn finish(app: &AppHandle, id: Option<u64>) -> Option<Session> {
     Some(session)
 }
 
+/// Let the user pick something for an AI tool. The picture arrives on the channel; it closes
+/// without one if the user presses Esc.
+pub fn ask(app: &AppHandle, message: String) -> anyhow::Result<Receiver<RgbaImage>> {
+    let (picked, answer) = channel();
+    {
+        let mut inner = state(app);
+        anyhow::ensure!(!inner.opening && inner.session.is_none(), "the user is selecting something else");
+        // Short enough to read at a glance, and one line.
+        let message = message.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+        inner.question = Some(Question { message, picked });
+    }
+    begin(app, Purpose::Ask).inspect_err(|_| state(app).question = None)?;
+    Ok(answer)
+}
+
+/// Nobody answered: close the overlay, if it still is that question.
+pub fn end_ask(app: &AppHandle) {
+    let id = state(app).session.as_ref().filter(|s| s.purpose == Purpose::Ask).map(|s| s.id);
+    if id.is_some() {
+        finish(app, id);
+    }
+}
+
 fn act(app: &AppHandle, purpose: Purpose, image: RgbaImage, rect: Rect, origin: Origin) -> anyhow::Result<()> {
     match purpose {
         Purpose::Shot => {
@@ -289,6 +330,8 @@ fn act(app: &AppHandle, purpose: Purpose, image: RgbaImage, rect: Rect, origin: 
             std::thread::sleep(Duration::from_millis(60));
             crate::scroll::start(app, rect)
         }
+        // Answered in `overlay_confirm`.
+        Purpose::Ask => Ok(()),
     }
 }
 
@@ -443,6 +486,10 @@ pub fn overlay_confirm(app: AppHandle, session: u64, rect: Rect, window: bool) -
     let rect = rect.intersect(&desktop).ok_or("the selection is outside every screen")?;
     let image = capture::crop_across(&open.screens, rect).map_err(|e| format!("{e:#}"))?;
     state(&app).last = Some(rect);
+    if let Some(question) = open.ask {
+        let _ = question.picked.send(image);
+        return Ok(());
+    }
     // A plain thread, because recording and text recognition may take long or need their own.
     std::thread::spawn(move || {
         if let Err(e) = act(&app, open.purpose, image, rect, origin) {

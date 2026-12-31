@@ -20,6 +20,7 @@ pub(crate) enum Action {
     PasteQueue,
     ClearQueue,
     LastRegion,
+    BringBack,
 }
 
 impl Action {
@@ -32,6 +33,10 @@ impl Action {
             Self::Scroll => crate::overlay::begin(app, Purpose::Scroll),
             Self::PasteQueue => crate::queue::paste_all(app),
             Self::LastRegion => crate::overlay::repeat(app),
+            Self::BringBack => {
+                crate::queue::bring_back(app);
+                Ok(())
+            }
             Self::ClearQueue => {
                 crate::queue::clear(app);
                 Ok(())
@@ -44,7 +49,7 @@ impl Action {
 /// menu events must return at once, and these calls can take a while. Asking again while the same
 /// action is still running does nothing.
 pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
-    static BUSY: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
+    static BUSY: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
     struct Free(&'static AtomicBool);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -104,7 +109,7 @@ static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 /// The same for mouse buttons that type keys (macOS): modifiers and key code.
 static MOUSE_KEYS: Mutex<Vec<((u8, u16), Action)>> = Mutex::new(Vec::new());
 
-const ACTIONS: [Action; 8] = [
+const ACTIONS: [Action; 9] = [
     Action::Region,
     Action::Fullscreen,
     Action::Text,
@@ -113,6 +118,7 @@ const ACTIONS: [Action; 8] = [
     Action::PasteQueue,
     Action::ClearQueue,
     Action::LastRegion,
+    Action::BringBack,
 ];
 
 fn mouse_action(button: u8) -> Option<Action> {
@@ -150,6 +156,7 @@ fn plan(keys: &Hotkeys) -> Vec<Planned> {
         ("scroll", Action::Scroll, &keys.scroll),
         ("text", Action::Text, &keys.text),
         ("last_region", Action::LastRegion, &keys.last_region),
+        ("bring_back", Action::BringBack, &keys.bring_back),
     ]
     .into_iter()
     .map(|(name, action, text)| {
@@ -213,6 +220,7 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         ("mouse_paste_queue", Action::PasteQueue, &keys.mouse_paste_queue),
         ("mouse_clear_queue", Action::ClearQueue, &keys.mouse_clear_queue),
         ("mouse_last_region", Action::LastRegion, &keys.mouse_last_region),
+        ("mouse_bring_back", Action::BringBack, &keys.mouse_bring_back),
     ];
     let mut map = [0u8; 3];
     for (_, action, value) in &mouse {
@@ -589,7 +597,7 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_all_parse_and_differ() {
-        assert_eq!(states(&Hotkeys::default()), vec![None; 8]);
+        assert_eq!(states(&Hotkeys::default()), vec![None; 9]);
     }
 
     #[test]
@@ -602,7 +610,7 @@ mod tests {
         };
         assert_eq!(
             states(&keys),
-            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None]
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None, None]
         );
     }
 

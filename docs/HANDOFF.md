@@ -6,18 +6,20 @@ Updated 2026-12-31 on main.
 
 Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; the owner opened it and its key and mouse watcher runs, so Accessibility is allowed.
 
-Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 64 passed, 6 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
+Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 67 passed, 7 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
 
 The repo is public. The site is `site/`, published to GitHub Pages on every push that touches it. It still says macOS is untested. No licence file yet.
 
 New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
-- Pictures through ScreenCaptureKit, text through Vision, MP4 without ffmpeg (macOS 15). GIF needs ffmpeg.
+- Pictures through ScreenCaptureKit, text through Vision, MP4 without ffmpeg. GIF needs ffmpeg.
 - Menu bar icon with a menu, shortcuts and the queue count. No Dock icon.
 - Settings: a Permissions page (Screen Recording, Accessibility) that opens by itself while one is missing, and "Open at login".
 - Mouse buttons that type keys (`mac/mice.rs`): some mice send Ctrl+V or Ctrl+C for their side buttons instead of a button number. The recorder stores such a press as "Key:<modifiers>:<code>", and only that mouse triggers it; the same keys on a keyboard still work as usual. The owner confirmed it with a real mouse.
 - Wheel and pinch made for a trackpad in the overlay and the editor.
 
-New on both systems: "Capture last region" (default Ctrl+Alt+L).
+- `captus` command (`agent.rs`): shot, text, ask, queue, saved, windows. Off by default. Shots go to a private temp folder for a day, or to the saved shots with `--keep`.
+
+New on both systems: "Capture last region" (Ctrl+Alt+L), "Bring back last shots" (Ctrl+Alt+B), "Open saved shots" in the menu, dated names for saved files.
 
 ## Confirmed by the owner on the Mac
 
@@ -28,14 +30,16 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 
 - Overlay: covers the menu bar, picks a window, drag, Esc, focus returns. Opens in about 0.11 to 0.17 s.
 - Mouse side button as the trigger; last region.
-- Queue on normal paste: one shot as a picture, several as files, the pill goes away after.
-- Text capture. MP4 and GIF through tests that record a corner of the screen.
-- Scrolling capture: ran and gave five pieces. The joined picture itself was not looked at.
+- Queue: three shots and one paste, seven rounds, all arrived in order. Also into Terminal (three paths) and Chrome (three files). "Paste queue" works.
+- Editor: draw, blur, number, text, undo, redo, save, Done. Recorder bar and menu bar icon look right.
+- Scrolling capture: 99 lines, each once and in order. Text capture.
+- Recording: a still screen keeps its full length (test `a_still_screen_keeps_its_length`).
+- `captus` command: everything but `ask`, 0.03 to 0.35 s.
 
 ## Not checked on the Mac
 
-- Paste into a plain terminal and a browser. In one run three shots were expected and two arrived. From the log and the code: the click came before the overlay was up, so it went to the test window, and the side button then found that first overlay still open. No shot was lost. That was a debug build before opening was made faster; run it again to confirm.
-- The pill's looks, dragging it, dragging a shot out. The recorder bar. The editor and settings in the real window. The menu bar menu. Open at login.
+- `captus ask`; the keyboard going back to the last app after the editor or the settings close; "Bring back last shots"; Stop in the recorder bar. Written, not yet tried on screen.
+- Moving and shrinking the pill. The settings pages. The menu bar menu. Open at login.
 - Two screens, mixed scaling.
 
 ## Not checked by hand on Windows
@@ -58,4 +62,4 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 ## Open questions
 
 - Which licence. Installer and signing for release (costs money).
-- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer, a theme setting, start with Windows.
+- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer, a theme setting, start with Windows, the `captus` command on Windows, dragging a shot out of the queue, deleting old saved shots by age.

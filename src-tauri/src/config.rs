@@ -15,6 +15,7 @@ pub struct Config {
     pub paste: Paste,
     pub recording: Recording,
     pub capture: Capture,
+    pub agent: Agent,
 }
 
 /// Keyboard shortcuts use the tauri global-shortcut syntax ("Ctrl+Alt+A"). Empty means off.
@@ -31,6 +32,7 @@ pub struct Hotkeys {
     pub scroll: String,
     pub text: String,
     pub last_region: String,
+    pub bring_back: String,
     pub mouse_region: String,
     pub mouse_paste_queue: String,
     pub mouse_fullscreen: String,
@@ -39,6 +41,7 @@ pub struct Hotkeys {
     pub mouse_scroll: String,
     pub mouse_text: String,
     pub mouse_last_region: String,
+    pub mouse_bring_back: String,
 }
 
 impl Default for Hotkeys {
@@ -52,6 +55,7 @@ impl Default for Hotkeys {
             scroll: "Ctrl+Alt+S".into(),
             text: "Ctrl+Alt+T".into(),
             last_region: "Ctrl+Alt+L".into(),
+            bring_back: "Ctrl+Alt+B".into(),
             mouse_region: "X2".into(),
             mouse_paste_queue: String::new(),
             mouse_fullscreen: String::new(),
@@ -60,6 +64,7 @@ impl Default for Hotkeys {
             mouse_scroll: String::new(),
             mouse_text: String::new(),
             mouse_last_region: String::new(),
+            mouse_bring_back: String::new(),
         }
     }
 }
@@ -169,6 +174,14 @@ impl Default for Capture {
     }
 }
 
+/// Screenshots for an AI tool, on the command line (`agent.rs`). Off unless the user says so: it
+/// lets any program of this user see the screen through Captus.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Agent {
+    pub allow: bool,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -177,6 +190,7 @@ impl Default for Config {
             paste: Paste::default(),
             recording: Recording::default(),
             capture: Capture::default(),
+            agent: Agent::default(),
         }
     }
 }
@@ -196,6 +210,7 @@ impl Config {
             &mut keys.mouse_scroll,
             &mut keys.mouse_text,
             &mut keys.mouse_last_region,
+            &mut keys.mouse_bring_back,
         ] {
             let known = matches!(button.as_str(), "X1" | "X2") || mouse_key(button).is_some();
             if !known || used.contains(button) {

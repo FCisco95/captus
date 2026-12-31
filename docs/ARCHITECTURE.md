@@ -6,8 +6,8 @@ Ideas come from ShareX, Shottr and CleanShot. No code does: ShareX is GPL-3.0, s
 
 ## Hard rules
 
-1. No network code. No uploads, no telemetry, no update checks yet. Screenshots can hold confidential client screens.
-2. Shots live in memory (`core::Store`). Temp files are allowed only for pasting and recording, in a private folder under the system temp dir, and are wiped on paste, clear and exit.
+1. No network code (the socket file of `agent.rs` stays on this computer). No uploads, no telemetry, no update checks yet. Screenshots can hold confidential client screens.
+2. Shots live in memory (`core::Store`), also the batch that left the queue last, for "Bring back last shots". A save folder is the user's choice. Temp files are allowed only for pasting, recording and the `captus` command, in a private folder under the system temp dir, and are wiped on paste, clear and exit.
 3. Never log image content, clipboard content or recognised text.
 4. Every finished capture goes through `core::deliver`. Nothing else adds capture results to the queue.
 5. Rust does capture, clipboard, shortcuts and files. A webview only draws: selection over a frozen image, the editor canvas, small panels.
@@ -35,6 +35,7 @@ Each area has one owner. Edit only your own files. The scaffold owns `core.rs`, 
 | queue | `queue.rs`, `clipboard.rs` | `src/pill/`, `pill.html` | `pill` |
 | editor | `editor.rs` | `src/editor/`, `editor.html` | `editor` |
 | shell | `tray.rs`, `hotkeys.rs`, `config.rs` | `src/settings/`, `settings.html` | `settings` |
+| agent | `agent.rs`: the `captus` command and its socket (macOS) | | |
 | recording | `recording.rs`, `ocr.rs` | `src/recorder/`, `recorder.html` | `recorder` |
 
 Shared files, and the only way to touch them:
@@ -73,7 +74,7 @@ Coordinates are always physical pixels of the virtual desktop (`capture::Rect`).
 - `mac/permissions.rs`: Screen Recording and Accessibility, and opening at login. Screen Recording works only after a restart of the app.
 - `mac/input.rs`: one event tap for side buttons, the user's own paste and Esc, and the sending of keys and wheel steps. Captus marks its own events so the tap skips them.
 - `mac/mice.rs`: tells a key typed by a mouse from one typed on a keyboard, through two calls Apple does not document. They are looked up at run time, so only this feature depends on them.
-- `mac/clipboard.rs`, `mac/ocr.rs`, `mac/record.rs`: pasteboard, Vision, ScreenCaptureKit recording.
+- `mac/clipboard.rs`, `mac/ocr.rs`, `mac/record.rs`: pasteboard, Vision, and recording with ScreenCaptureKit frames written by AVAssetWriter. The ready-made SCRecordingOutput cuts off a still ending.
 - `capture/macos.rs` keeps its ScreenCaptureKit filters until the screens or Captus's own windows change. Listing them again is slow after a pause.
 - The overlay waits at 1% opacity, not 0: macOS does not draw a window nobody can see.
 

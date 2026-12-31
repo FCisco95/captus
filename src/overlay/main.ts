@@ -26,7 +26,9 @@ interface Open {
   desktop: Rect;
   picks: Rect[];
   cursor: [number, number];
-  purpose: "shot" | "text" | "record" | "scroll";
+  purpose: "shot" | "text" | "record" | "scroll" | "ask";
+  /** What an AI tool asks the user to point at. */
+  message: string;
   magnifier: boolean;
 }
 
@@ -57,7 +59,7 @@ const frame = el<HTMLCanvasElement>("frame");
 const ink = frame.getContext("2d", { alpha: false })!;
 const zoom = el<HTMLCanvasElement>("zoom");
 const zoomInk = zoom.getContext("2d", { alpha: false })!;
-const [box, size, lens, where] = [el("box"), el("size"), el("lens"), el("where")];
+const [box, size, lens, where, asked] = [el("box"), el("size"), el("lens"), el("where"), el("asked")];
 const guides = { x: el("guide-x"), y: el("guide-y") };
 const shades = { top: el("top"), left: el("left"), right: el("right"), bottom: el("bottom") };
 
@@ -186,7 +188,7 @@ function draw() {
 
   size.hidden = !here || !leading;
   if (!size.hidden) {
-    const verb = { shot: "", text: "Copy text  ", record: "Record  ", scroll: "Scroll  " }[open!.purpose];
+    const verb = { shot: "", text: "Copy text  ", record: "Record  ", scroll: "Scroll  ", ask: "Send to Claude  " }[open!.purpose];
     size.textContent = `${verb}${rect!.width} × ${rect!.height}`;
     // Above the selection, or inside it when there is no room.
     const gap = 8;
@@ -447,6 +449,8 @@ async function start(next: Open) {
     image.close();
   }
   fit();
+  asked.hidden = next.purpose !== "ask";
+  asked.textContent = next.message ? `Claude asks: ${next.message}` : "Claude asks you to pick something";
   painted = true;
   const cursor = { x: next.cursor[0], y: next.cursor[1] };
   if (inside(monitor, cursor)) track(cursor);
@@ -470,7 +474,7 @@ function close() {
   rect = press = pointer = null;
   leading = false;
   frame.width = frame.height = zoom.width = zoom.height = 0;
-  box.hidden = size.hidden = lens.hidden = true;
+  box.hidden = size.hidden = lens.hidden = asked.hidden = true;
 }
 
 // The window can still be changing size or scale when the frame arrives.

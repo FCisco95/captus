@@ -766,7 +766,9 @@ async function close() {
   adopt(null, 0);
   render(); // clear now, so the old image does not flash when the window returns
   await new Promise((resolve) => setTimeout(resolve, 30));
-  if (!wanted) await getCurrentWindow().hide();
+  if (wanted) return;
+  await getCurrentWindow().hide();
+  await invoke("editor_closed");
 }
 
 const UNSAVED: Choice[] = [

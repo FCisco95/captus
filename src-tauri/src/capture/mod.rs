@@ -48,6 +48,8 @@ impl MonitorInfo {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct WindowInfo {
+    /// The number macOS gives it. 0 on Windows.
+    pub id: u32,
     pub title: String,
     pub app: String,
     /// Physical pixels of the virtual desktop.
@@ -208,6 +210,12 @@ pub fn grab_all() -> anyhow::Result<Vec<(MonitorInfo, RgbaImage)>> {
 
 pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
     platform::windows()
+}
+
+/// One window by itself, also where another window covers it.
+#[cfg(target_os = "macos")]
+pub fn grab_window(window: &WindowInfo) -> anyhow::Result<RgbaImage> {
+    platform::grab_window(window)
 }
 
 /// Windows with their panels, front to back, for the overlay.

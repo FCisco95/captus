@@ -25,6 +25,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let last = item("last_region", "Capture last region")?;
     let paste = item("paste", "Paste queue")?;
     let clear = item("clear", "Clear queue")?;
+    let back = item("bring_back", "Bring back last shots")?;
+    let saved = item("saved", "Open saved shots")?;
     let settings = item("settings", "Settings")?;
     let quit_item = item("quit", "Quit")?;
     let line_a = PredefinedMenuItem::separator(app)?;
@@ -33,8 +35,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let now = crate::config::get(app).paste;
     let auto = CheckMenuItem::with_id(app, "auto", "Queue on normal paste", true, now.auto_queue, None::<&str>)?;
     let pill = CheckMenuItem::with_id(app, "pill", "Show the queue", true, now.pill != PillView::Hidden, None::<&str>)?;
-    let items: [&dyn IsMenuItem<tauri::Wry>; 15] = [
-        &region, &last, &fullscreen, &scroll, &text, &record, &line_a, &paste, &clear, &line_b, &auto, &pill, &line_c, &settings,
+    let items: [&dyn IsMenuItem<tauri::Wry>; 17] = [
+        &region, &last, &fullscreen, &scroll, &text, &record, &line_a, &paste, &back, &clear, &saved, &line_b, &auto, &pill, &line_c, &settings,
         &quit_item,
     ];
     let menu = Menu::with_items(app, &items)?;
@@ -78,6 +80,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
             (record.clone(), "record"),
             (paste.clone(), "paste_queue"),
             (clear.clone(), "clear_queue"),
+            (back.clone(), "bring_back"),
         ];
         show_shortcuts(app, &rows);
         let handle = app.clone();
@@ -119,6 +122,7 @@ fn show_shortcuts(app: &AppHandle, rows: &[(MenuItem<tauri::Wry>, &str)]) {
             "text" => &keys.text,
             "record" => &keys.record,
             "paste_queue" => &keys.paste_queue,
+            "bring_back" => &keys.bring_back,
             _ => &keys.clear_queue,
         };
         // Keys the menu cannot draw are left out.
@@ -137,6 +141,39 @@ fn show_count(app: &AppHandle) {
     // The menu bar has room for the number itself.
     #[cfg(target_os = "macos")]
     let _ = tray.set_title((count > 0).then(|| count.to_string()));
+}
+
+/// Show the folder with saved shots in the Finder or the Explorer.
+fn open_saved(app: &AppHandle) -> anyhow::Result<()> {
+    let dir = crate::config::get(app).after_capture.save_dir;
+    let dir = crate::editor::export_dir(&dir, app.path().picture_dir().ok())
+        .ok_or_else(|| anyhow::anyhow!("no Pictures folder"))?;
+    std::fs::create_dir_all(&dir)?;
+    std::process::Command::new(if cfg!(windows) { "explorer" } else { "open" }).arg(dir).spawn()?;
+    Ok(())
+}
+
+/// A few words beside the menu bar icon, so nothing looks at the screen unseen.
+#[cfg(target_os = "macos")]
+pub fn flash(app: &AppHandle, words: &'static str) {
+    let post = |app: &AppHandle, act: fn(&AppHandle, &'static str), words| {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || act(&handle, words));
+    };
+    post(
+        app,
+        |app, words| {
+            if let Some(tray) = app.tray_by_id(TRAY) {
+                let _ = tray.set_title(Some(words));
+            }
+        },
+        words,
+    );
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        post(&app, |app, _| show_count(app), "");
+    });
 }
 
 fn tooltip(queued: usize) -> String {
@@ -163,6 +200,12 @@ fn on_menu(app: &AppHandle, id: &str) {
             std::thread::sleep(Duration::from_millis(150));
         }),
         "clear" => hotkeys::run(app, Action::ClearQueue, || {}),
+        "bring_back" => hotkeys::run(app, Action::BringBack, || {}),
+        "saved" => {
+            if let Err(e) = open_saved(app) {
+                eprintln!("captus: saved shots not opened: {e:#}");
+            }
+        }
         "auto" | "pill" => {
             let mut config = crate::config::get(app);
             if id == "auto" {
@@ -186,6 +229,8 @@ fn on_menu(app: &AppHandle, id: &str) {
 }
 
 pub fn open_settings(app: &AppHandle) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    crate::mac::remember_front();
     if let Some(window) = app.get_webview_window(SETTINGS) {
         window.unminimize()?;
         window.show()?;
@@ -217,6 +262,8 @@ fn build_settings(app: &AppHandle) -> anyhow::Result<()> {
         // Closed while recording a shortcut: the others must come back.
         if let WindowEvent::Destroyed = event {
             hotkeys::resume(&app);
+            #[cfg(target_os = "macos")]
+            crate::mac::return_front();
         }
     });
     Ok(())
