@@ -14,10 +14,15 @@ New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
 - Pictures through ScreenCaptureKit, text through Vision, MP4 without ffmpeg (macOS 15). GIF needs ffmpeg.
 - Menu bar icon with a menu, shortcuts and the queue count. No Dock icon.
 - Settings: a Permissions page (Screen Recording, Accessibility) that opens by itself while one is missing, and "Open at login".
-- Mouse buttons that type keys (`mac/mice.rs`): some mice send Ctrl+V or Ctrl+C for their side buttons instead of a button number. The recorder stores such a press as "Key:<modifiers>:<code>", and only that mouse triggers it; the same keys on a keyboard still work as usual. Not yet tried with a real press.
+- Mouse buttons that type keys (`mac/mice.rs`): some mice send Ctrl+V or Ctrl+C for their side buttons instead of a button number. The recorder stores such a press as "Key:<modifiers>:<code>", and only that mouse triggers it; the same keys on a keyboard still work as usual. The owner confirmed it with a real mouse.
 - Wheel and pinch made for a trackpad in the overlay and the editor.
 
 New on both systems: "Capture last region" (default Ctrl+Alt+L).
+
+## Confirmed by the owner on the Mac
+
+- The installed app: a mouse side button opens the capture, and the shot pastes into Claude Code in Orca.
+- Both permissions survived the first update signed with the same certificate.
 
 ## Tested live on the Mac, with synthetic input into a test window
 
@@ -29,8 +34,7 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 
 ## Not checked on the Mac
 
-- The permission page and prompts as an installed app (tests ran from a terminal that already had both permissions).
-- Paste into Claude Code, a terminal, a browser. In one run three shots were expected and two arrived. From the log and the code: the click came before the overlay was up, so it went to the test window, and the side button then found that first overlay still open. No shot was lost. That was a debug build before opening was made faster; run it again to confirm.
+- Paste into a plain terminal and a browser. In one run three shots were expected and two arrived. From the log and the code: the click came before the overlay was up, so it went to the test window, and the side button then found that first overlay still open. No shot was lost. That was a debug build before opening was made faster; run it again to confirm.
 - The pill's looks, dragging it, dragging a shot out. The recorder bar. The editor and settings in the real window. The menu bar menu. Open at login.
 - Two screens, mixed scaling.
 
@@ -48,9 +52,8 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 
 ## Next step
 
-1. Owner restarts Captus into the new build, checks that both permissions survived, and records a side button of the mouse for "Capture region".
-2. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. The recorded update of 2026-12-31 is the first one signed this way.
-3. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
+1. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. Quit the running Captus first: opening the app again only brings the running one forward. Then delete the copy in `src-tauri/target`, so only one is left.
+2. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
 
 ## Open questions
 
