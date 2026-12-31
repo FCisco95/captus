@@ -15,6 +15,7 @@ New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
 - Menu bar icon with a menu, shortcuts and the queue count. No Dock icon.
 - Settings: a Permissions page (Screen Recording, Accessibility) that opens by itself while one is missing, and "Open at login".
 - Mouse buttons that type keys (`mac/mice.rs`): some mice send Ctrl+V or Ctrl+C for their side buttons instead of a button number. The recorder stores such a press as "Key:<modifiers>:<code>", and only that mouse triggers it; the same keys on a keyboard still work as usual. The owner confirmed it with a real mouse.
+- "Paste, like Cmd+V" as an action for a mouse button (`queue::paste_clipboard`): a button that types Ctrl+V pastes only in terminals on a Mac.
 - Wheel and pinch made for a trackpad in the overlay and the editor.
 
 - `captus` command (`agent.rs`): shot, text, ask, queue, saved, windows. Off by default. Shots go to a private temp folder for a day, or to the saved shots with `--keep`.

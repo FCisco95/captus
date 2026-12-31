@@ -8,7 +8,7 @@ import appIcon from "../../src-tauri/icons/64x64.png";
 import "./style.css";
 
 type ShortcutName =
-  | "region" | "last_region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll" | "bring_back" | "note";
+  | "region" | "last_region" | "fullscreen" | "paste_queue" | "clear_queue" | "record" | "text" | "scroll" | "bring_back" | "note" | "paste";
 type MouseName = `mouse_${ShortcutName}`;
 const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
 const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
@@ -507,6 +507,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
         shortcutRow("text", "Capture text"),
         shortcutRow("scroll", "Scrolling capture"),
         shortcutRow("record", "Record or stop"),
+        shortcutRow("paste", `Paste, like ${isMac() ? "Cmd" : "Ctrl"}+V`),
         shortcutRow("paste_queue", "Paste queue"),
         shortcutRow("clear_queue", "Clear queue"),
         shortcutRow("bring_back", "Bring back last shots"),

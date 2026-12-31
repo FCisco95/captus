@@ -34,6 +34,7 @@ pub struct Hotkeys {
     pub last_region: String,
     pub bring_back: String,
     pub note: String,
+    pub paste: String,
     pub mouse_region: String,
     pub mouse_paste_queue: String,
     pub mouse_fullscreen: String,
@@ -44,6 +45,7 @@ pub struct Hotkeys {
     pub mouse_last_region: String,
     pub mouse_bring_back: String,
     pub mouse_note: String,
+    pub mouse_paste: String,
 }
 
 impl Default for Hotkeys {
@@ -59,6 +61,7 @@ impl Default for Hotkeys {
             last_region: "Ctrl+Alt+L".into(),
             bring_back: "Ctrl+Alt+B".into(),
             note: "Ctrl+Alt+N".into(),
+            paste: String::new(),
             mouse_region: "X2".into(),
             mouse_paste_queue: String::new(),
             mouse_fullscreen: String::new(),
@@ -69,6 +72,7 @@ impl Default for Hotkeys {
             mouse_last_region: String::new(),
             mouse_bring_back: String::new(),
             mouse_note: String::new(),
+            mouse_paste: String::new(),
         }
     }
 }
@@ -234,6 +238,7 @@ impl Config {
             &mut keys.mouse_last_region,
             &mut keys.mouse_bring_back,
             &mut keys.mouse_note,
+            &mut keys.mouse_paste,
         ] {
             let known = matches!(button.as_str(), "X1" | "X2") || mouse_key(button).is_some();
             if !known || used.contains(button) {
@@ -555,7 +560,8 @@ mod tests {
         for wrong in ["", "X1", "Key:", "Key:1", "Key:16:9", "Key:1:x", "Key:1:9:2"] {
             assert_eq!(mouse_key(wrong), None, "{wrong}");
         }
-        let config = parse(r#"{"hotkeys":{"mouse_region":"Key:1:9","mouse_text":"Key:1:9","mouse_record":"Key:1:8"}}"#).unwrap();
+        let config = parse(r#"{"hotkeys":{"mouse_region":"Key:1:9","mouse_text":"Key:1:9","mouse_record":"Key:1:8","mouse_paste":"X2"}}"#).unwrap();
+        assert_eq!(config.hotkeys.mouse_paste, "X2");
         assert_eq!(config.hotkeys.mouse_region, "Key:1:9");
         assert_eq!(config.hotkeys.mouse_text, "");
         assert_eq!(config.hotkeys.mouse_record, "Key:1:8");

@@ -375,6 +375,34 @@ pub fn user_pasted(app: &AppHandle, by_program: bool) {
     crate::core::changed(app);
 }
 
+/// How long a paste waits for a shot that is still on its way to the clipboard.
+const COPY_WAIT: Duration = Duration::from_millis(1500);
+
+/// The system paste, for a mouse button: whatever is on the clipboard, text too. For the queue it
+/// counts as the user's own paste.
+pub fn paste_clipboard(app: &AppHandle) -> anyhow::Result<()> {
+    // Capture and paste can be two quick clicks. Without this the second gives what was copied before.
+    let started = Instant::now();
+    while started.elapsed() < COPY_WAIT && copy_is_due(app) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    // So no copy of ours lands between the keys and the app reading the clipboard.
+    let _board = lock(&BOARD);
+    crate::clipboard::send_paste()?;
+    // The watcher skips keys that Captus sends.
+    user_pasted(app, false);
+    Ok(())
+}
+
+/// Whether `auto_copy` still has to put the queue on the clipboard.
+fn copy_is_due(app: &AppHandle) -> bool {
+    let settings = crate::config::get(app).paste;
+    let shots = crate::core::store(app).all();
+    settings.auto_queue
+        && !shots.is_empty()
+        && needs_copy(&lock(&AUTO), &keys(&shots), settings.mode, crate::clipboard::sequence(), false)
+}
+
 /// Run one paste (or copy) on its own thread. A second request while one is running is dropped.
 fn start(app: &AppHandle, send_keys: bool) {
     static RUNNING: Mutex<()> = Mutex::new(());

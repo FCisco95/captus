@@ -22,6 +22,7 @@ pub(crate) enum Action {
     LastRegion,
     BringBack,
     Note,
+    Paste,
 }
 
 impl Action {
@@ -39,6 +40,7 @@ impl Action {
                 Ok(())
             }
             Self::Note => crate::note::open(app, None),
+            Self::Paste => crate::queue::paste_clipboard(app),
             Self::ClearQueue => {
                 crate::queue::clear(app);
                 Ok(())
@@ -51,7 +53,7 @@ impl Action {
 /// menu events must return at once, and these calls can take a while. Asking again while the same
 /// action is still running does nothing.
 pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
-    static BUSY: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
+    static BUSY: [AtomicBool; ACTIONS.len()] = [const { AtomicBool::new(false) }; ACTIONS.len()];
     struct Free(&'static AtomicBool);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -113,7 +115,7 @@ static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 /// The same for mouse buttons that type keys (macOS): modifiers and key code.
 static MOUSE_KEYS: Mutex<Vec<((u8, u16), Action)>> = Mutex::new(Vec::new());
 
-const ACTIONS: [Action; 10] = [
+const ACTIONS: [Action; 11] = [
     Action::Region,
     Action::Fullscreen,
     Action::Text,
@@ -124,6 +126,7 @@ const ACTIONS: [Action; 10] = [
     Action::LastRegion,
     Action::BringBack,
     Action::Note,
+    Action::Paste,
 ];
 
 fn mouse_action(button: u8) -> Option<Action> {
@@ -163,6 +166,7 @@ fn plan(keys: &Hotkeys) -> Vec<Planned> {
         ("last_region", Action::LastRegion, &keys.last_region),
         ("bring_back", Action::BringBack, &keys.bring_back),
         ("note", Action::Note, &keys.note),
+        ("paste", Action::Paste, &keys.paste),
     ]
     .into_iter()
     .map(|(name, action, text)| {
@@ -228,6 +232,7 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         ("mouse_last_region", Action::LastRegion, &keys.mouse_last_region),
         ("mouse_bring_back", Action::BringBack, &keys.mouse_bring_back),
         ("mouse_note", Action::Note, &keys.mouse_note),
+        ("mouse_paste", Action::Paste, &keys.mouse_paste),
     ];
     let mut map = [0u8; 3];
     for (_, action, value) in &mouse {
@@ -606,7 +611,12 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_all_parse_and_differ() {
-        assert_eq!(states(&Hotkeys::default()), vec![None; 10]);
+        assert_eq!(states(&Hotkeys::default()), {
+            // Pasting is every app's own shortcut already, so ours starts empty.
+            let mut all = vec![None; 10];
+            all.push(Some(State::Off));
+            all
+        });
     }
 
     #[test]
@@ -619,7 +629,7 @@ mod tests {
         };
         assert_eq!(
             states(&keys),
-            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None, None, None]
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None, None, None, Some(State::Off)]
         );
     }
 

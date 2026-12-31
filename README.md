@@ -17,7 +17,7 @@ Site: https://fcisco95.github.io/captus/
 - **Text capture.** Read the text in an area with the recogniser built into Windows or macOS.
 - **Screenshots for Claude (Mac).** Turn it on in the settings, and tools such as Claude Code can run `captus shot --window Safari`, read text, fetch your queue, or ask you to point at something. Windows on a list you control, such as password managers and chat apps, are left out of those pictures. Link the command once: `ln -s /Applications/Captus.app/Contents/MacOS/captus ~/.local/bin/captus`.
 - **Saved shots.** Off until you choose a folder. Old ones can go to the Trash or the Recycle Bin after some days; files you rename or save from the editor stay.
-- **Your shortcuts.** Every action takes a key combination, a mouse side button, or both. The settings say which one does not work and why.
+- **Your shortcuts.** Every action takes a key combination, a mouse side button, or both. One of them is the normal paste, for a mouse button that should paste in every app. The settings say which one does not work and why.
 
 ## Privacy
 
