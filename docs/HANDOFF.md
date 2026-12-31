@@ -4,7 +4,7 @@ Updated 2026-12-31 on main.
 
 ## State
 
-Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is not installed there yet: see "Next step".
+Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; it has not been opened there yet.
 
 Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 62 passed, 6 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
 
@@ -29,7 +29,7 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 ## Not checked on the Mac
 
 - The permission page and prompts as an installed app (tests ran from a terminal that already had both permissions).
-- Paste into Claude Code, a terminal, a browser. In one run a window click, a side-button drag and a last-region shot should have queued three shots; two arrived. The click also reached the test window, so the overlay was probably not up yet. Not explained: look at this first.
+- Paste into Claude Code, a terminal, a browser. In one run three shots were expected and two arrived. From the log and the code: the click came before the overlay was up, so it went to the test window, and the side button then found that first overlay still open. No shot was lost. That was a debug build before opening was made faster; run it again to confirm.
 - The pill's looks, dragging it, dragging a shot out. The recorder bar. The editor and settings in the real window. The menu bar menu. Open at login.
 - Two screens, mixed scaling.
 
@@ -43,12 +43,12 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 - The receiving app can reorder files inside one paste. "One stitched image" avoids it.
 - Pixel panel detection (`capture.pixel_panels`) is off by default. Keep it off unless reworked. macOS has no panel detection, only windows.
 - A piece cut can land inside a diagram when no empty row is near.
-- macOS ties permissions to the exact build when the app is signed ad hoc: every new build needs them again.
+- Tauri's plain macOS bundle has a broken seal. Sign every build with the same certificate, or macOS asks for the permissions again.
 
 ## Next step
 
-1. Owner decides how to sign the local Mac build. Tauri's plain bundle has a broken seal, so permissions may not stick.
-2. Build with `npm run tauri build -- --bundles app`, sign, copy to `/Applications`, grant both permissions, restart.
+1. Owner opens Captus, allows both permissions, restarts it from the Permissions page.
+2. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. Check that the permissions survive the first such update.
 3. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
 
 ## Open questions
