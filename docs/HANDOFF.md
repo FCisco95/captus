@@ -4,9 +4,9 @@ Updated 2026-12-31 on main.
 
 ## State
 
-Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; it has not been opened there yet.
+Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; the owner opened it and its key and mouse watcher runs, so Accessibility is allowed.
 
-Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 62 passed, 6 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
+Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 64 passed, 6 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
 
 The repo is public. The site is `site/`, published to GitHub Pages on every push that touches it. It still says macOS is untested. No licence file yet.
 
@@ -14,6 +14,7 @@ New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
 - Pictures through ScreenCaptureKit, text through Vision, MP4 without ffmpeg (macOS 15). GIF needs ffmpeg.
 - Menu bar icon with a menu, shortcuts and the queue count. No Dock icon.
 - Settings: a Permissions page (Screen Recording, Accessibility) that opens by itself while one is missing, and "Open at login".
+- Mouse buttons that type keys (`mac/mice.rs`): some mice send Ctrl+V or Ctrl+C for their side buttons instead of a button number. The recorder stores such a press as "Key:<modifiers>:<code>", and only that mouse triggers it; the same keys on a keyboard still work as usual. Not yet tried with a real press.
 - Wheel and pinch made for a trackpad in the overlay and the editor.
 
 New on both systems: "Capture last region" (default Ctrl+Alt+L).
@@ -47,8 +48,8 @@ New on both systems: "Capture last region" (default Ctrl+Alt+L).
 
 ## Next step
 
-1. Owner opens Captus, allows both permissions, restarts it from the Permissions page.
-2. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. Check that the permissions survive the first such update.
+1. Owner restarts Captus into the new build, checks that both permissions survived, and records a side button of the mouse for "Capture region".
+2. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. The recorded update of 2026-12-31 is the first one signed this way.
 3. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
 
 ## Open questions

@@ -12,6 +12,18 @@ type ShortcutName =
 type MouseName = `mouse_${ShortcutName}`;
 const mouseOf = (name: ShortcutName) => `mouse_${name}` as MouseName;
 const MOUSE_LABELS: Record<string, string> = { X1: "Mouse 4", X2: "Mouse 5" };
+/** Key codes of the keys that mice usually type. */
+const TYPED: Record<string, string> = {
+  0: "A", 6: "Z", 7: "X", 8: "C", 9: "V", 13: "W", 16: "Y", 17: "T",
+  30: "]", 33: "[", 53: "Esc", 123: "←", 124: "→", 125: "↓", 126: "↑",
+};
+/** "Key:1:9" is a mouse button that types Ctrl+V (macOS). */
+function mouseLabel(value: string) {
+  const typed = /^Key:(\d+):(\d+)$/.exec(value);
+  if (!typed) return MOUSE_LABELS[value];
+  const signs = ["⌃", "⌥", "⇧", "⌘"].filter((_, i) => Number(typed[1]) & (1 << i)).join("");
+  return `Mouse ${signs}${TYPED[typed[2]] ?? ` key ${typed[2]}`}`;
+}
 
 interface Config {
   hotkeys: Record<ShortcutName | MouseName, string>;
@@ -169,20 +181,27 @@ function onKey(event: KeyboardEvent) {
 /** Browser button 3 is the back side button (mouse 4), 4 the forward one (mouse 5). */
 const sideButton = (event: MouseEvent) => (event.button === 3 ? "X1" : event.button === 4 ? "X2" : "");
 
+function takeButton(button: string) {
+  const name = recording;
+  if (!name) return;
+  void stopRecording((c) => {
+    // One button does one thing: taking it here frees it everywhere else.
+    for (const other of keyButtons.keys()) {
+      if (c.hotkeys[mouseOf(other)] === button) c.hotkeys[mouseOf(other)] = "";
+    }
+    c.hotkeys[mouseOf(name)] = button;
+  });
+}
+
+// A mouse button that types keys never reaches this window: Rust tells it from the keyboard.
+void listen<string>("mouse-recorded", (event) => takeButton(event.payload));
+
 function onMouseDown(event: MouseEvent) {
   const button = sideButton(event);
   if (button) event.preventDefault();
   const name = recording;
   if (!name) return;
-  if (button) {
-    return void stopRecording((c) => {
-      // One button does one thing: taking it here frees it everywhere else.
-      for (const other of keyButtons.keys()) {
-        if (c.hotkeys[mouseOf(other)] === button) c.hotkeys[mouseOf(other)] = "";
-      }
-      c.hotkeys[mouseOf(name)] = button;
-    });
-  }
+  if (button) return takeButton(button);
   if (event.target !== keyButtons.get(name) && event.target !== mouseButtons.get(name)) void stopRecording();
 }
 
@@ -243,7 +262,7 @@ function shortcutRow(name: ShortcutName, title: string) {
     if (recording !== name) keys.textContent = label(c.hotkeys[name]);
     keys.classList.toggle("empty", !c.hotkeys[name]);
     const button = c.hotkeys[mouseOf(name)];
-    mouse.textContent = MOUSE_LABELS[button] ?? "+ Mouse";
+    mouse.textContent = mouseLabel(button) ?? "+ Mouse";
     mouse.classList.toggle("empty", !button);
     // Dimmed, not disabled: a disabled button would swallow a side button while recording.
     off.classList.toggle("idle", !button && !c.hotkeys[name]);

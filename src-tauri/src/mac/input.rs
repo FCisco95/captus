@@ -27,11 +27,14 @@ pub enum Key {
     Escape,
 }
 
-/// What to do with a side button (1 or 2, down or up) and with a key. True keeps the event from
+/// What to do with a side button (1 or 2, down or up), with a key, and with any key press as far as
+/// a mouse may have typed it: modifiers, key code, held down, and a check whether a mouse sent it.
+/// True keeps the event from
 /// the other apps. They run for every such event in the system, so they must return at once.
 pub struct Watcher {
     pub button: fn(u8, bool) -> bool,
     pub key: fn(Key) -> bool,
+    pub typed: fn(u8, u16, bool, &dyn Fn() -> bool) -> bool,
 }
 
 static WATCHER: OnceLock<Watcher> = OnceLock::new();
@@ -122,7 +125,11 @@ unsafe extern "C-unwind" fn event(
         return pass;
     }
     let keep = if kind == CGEventType::KeyDown {
-        match field(CGEventField::KeyboardEventKeycode) as u16 {
+        let code = field(CGEventField::KeyboardEventKeycode) as u16;
+        let held = field(CGEventField::KeyboardEventAutorepeat) != 0;
+        let from_mouse = || event.is_some_and(super::mice::typed_by_mouse);
+        match code {
+            _ if (watcher.typed)(modifiers(CGEvent::flags(event)), code, held, &from_mouse) => true,
             KEY_ESC => (watcher.key)(Key::Escape),
             KEY_V if is_paste(CGEvent::flags(event)) => (watcher.key)(Key::Paste),
             _ => false,
@@ -135,6 +142,19 @@ unsafe extern "C-unwind" fn event(
         }
     };
     if keep { std::ptr::null_mut() } else { pass }
+}
+
+/// As in `config::mouse_key`.
+fn modifiers(flags: CGEventFlags) -> u8 {
+    [
+        (CGEventFlags::MaskControl, 1),
+        (CGEventFlags::MaskAlternate, 2),
+        (CGEventFlags::MaskShift, 4),
+        (CGEventFlags::MaskCommand, 8),
+    ]
+    .iter()
+    .filter(|(flag, _)| flags.contains(*flag))
+    .fold(0, |all, (_, bit)| all | bit)
 }
 
 /// Cmd+V in any app, with Shift or Option too (paste and match style). Ctrl+V only where it

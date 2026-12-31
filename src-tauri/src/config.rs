@@ -18,7 +18,8 @@ pub struct Config {
 }
 
 /// Keyboard shortcuts use the tauri global-shortcut syntax ("Ctrl+Alt+A"). Empty means off.
-/// Mouse values are "", "X1" (back button, mouse 4) or "X2" (forward button, mouse 5).
+/// Mouse values are "", "X1" (back button, mouse 4), "X2" (forward button, mouse 5) or, on macOS,
+/// "Key:<modifiers>:<key code>" for a button that types keys (see `mouse_key`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Hotkeys {
@@ -196,7 +197,8 @@ impl Config {
             &mut keys.mouse_text,
             &mut keys.mouse_last_region,
         ] {
-            if !matches!(button.as_str(), "X1" | "X2") || used.contains(button) {
+            let known = matches!(button.as_str(), "X1" | "X2") || mouse_key(button).is_some();
+            if !known || used.contains(button) {
                 button.clear();
             } else {
                 used.push(button.clone());
@@ -209,6 +211,13 @@ impl Config {
         }
         self
     }
+}
+
+/// The modifiers (1 Ctrl, 2 Option, 4 Shift, 8 Cmd) and key code of a mouse button that types keys.
+pub(crate) fn mouse_key(value: &str) -> Option<(u8, u16)> {
+    let (modifiers, code) = value.strip_prefix("Key:")?.split_once(':')?;
+    let modifiers = modifiers.parse().ok().filter(|m| *m < 16)?;
+    Some((modifiers, code.parse().ok()?))
 }
 
 pub struct ConfigState(pub Mutex<Config>);
@@ -307,5 +316,17 @@ mod tests {
         assert_eq!(config.hotkeys.mouse_paste_queue, "");
         assert_eq!(config.paste.sequence_delay_ms, 5_000);
         assert_eq!((config.recording.fps, config.recording.format.as_str()), (1, "mp4"));
+    }
+
+    #[test]
+    fn a_mouse_button_that_types_keys_is_kept_once() {
+        assert_eq!(mouse_key("Key:1:9"), Some((1, 9)));
+        for wrong in ["", "X1", "Key:", "Key:1", "Key:16:9", "Key:1:x", "Key:1:9:2"] {
+            assert_eq!(mouse_key(wrong), None, "{wrong}");
+        }
+        let config = parse(r#"{"hotkeys":{"mouse_region":"Key:1:9","mouse_text":"Key:1:9","mouse_record":"Key:1:8"}}"#).unwrap();
+        assert_eq!(config.hotkeys.mouse_region, "Key:1:9");
+        assert_eq!(config.hotkeys.mouse_text, "");
+        assert_eq!(config.hotkeys.mouse_record, "Key:1:8");
     }
 }

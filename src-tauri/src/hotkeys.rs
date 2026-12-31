@@ -101,6 +101,9 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 /// 0 nothing, otherwise an index into `ACTIONS` plus one.
 static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 
+/// The same for mouse buttons that type keys (macOS): modifiers and key code.
+static MOUSE_KEYS: Mutex<Vec<((u8, u16), Action)>> = Mutex::new(Vec::new());
+
 const ACTIONS: [Action; 8] = [
     Action::Region,
     Action::Fullscreen,
@@ -218,12 +221,14 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
             map[button(value) as usize] = code;
         }
     }
+    *MOUSE_KEYS.lock().unwrap_or_else(|e| e.into_inner()) =
+        mouse.iter().filter_map(|(_, action, value)| Some((crate::config::mouse_key(value)?, *action))).collect();
     MOUSE[1].store(map[1], Ordering::SeqCst);
     MOUSE[2].store(map[2], Ordering::SeqCst);
     let hooked = input::start(app);
     for (name, _, value) in mouse {
         let state = match button(value) {
-            0 => State::Off,
+            0 if crate::config::mouse_key(value).is_none() || cfg!(windows) => State::Off,
             _ if hooked => State::Active,
             _ if cfg!(target_os = "macos") => State::NeedsPermission,
             _ => State::Failed,
@@ -475,15 +480,17 @@ mod input {
 mod input {
     //! What the watcher in `mac/input.rs` finds: the side buttons, the user's paste and Esc.
 
-    use super::{mouse_action, run, side_button, Action, PAUSED};
+    use super::{mouse_action, run, side_button, Action, MOUSE_KEYS, PAUSED};
     use crate::mac::input::{self, Key, Watcher};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Once, OnceLock};
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Emitter};
 
     enum Found {
         Pressed(Action),
+        /// A mouse button that types keys was pressed while the settings window records.
+        Recorded(String),
         Pasted,
     }
 
@@ -506,6 +513,25 @@ mod input {
             tell(Found::Pressed(action));
         }
         swallow
+    }
+
+    fn on_typed(modifiers: u8, code: u16, held: bool, from_mouse: &dyn Fn() -> bool) -> bool {
+        let found = if PAUSED.load(Ordering::SeqCst) {
+            Found::Recorded(format!("Key:{modifiers}:{code}"))
+        } else {
+            let keys = MOUSE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+            match keys.iter().find(|k| k.0 == (modifiers, code)) {
+                Some((_, action)) => Found::Pressed(*action),
+                None => return false,
+            }
+        };
+        if !from_mouse() {
+            return false;
+        }
+        if !held {
+            tell(found);
+        }
+        true
     }
 
     fn on_key(key: Key) -> bool {
@@ -536,12 +562,15 @@ mod input {
                 for found in receive {
                     match found {
                         Found::Pressed(action) => run(&handle, action, || {}),
+                        Found::Recorded(value) => {
+                            let _ = handle.emit("mouse-recorded", value);
+                        }
                         Found::Pasted => crate::queue::user_pasted(&handle),
                     }
                 }
             });
             let handle = app.clone();
-            input::watch(Watcher { button: on_button, key: on_key }, move || super::watching_changed(&handle));
+            input::watch(Watcher { button: on_button, key: on_key, typed: on_typed }, move || super::watching_changed(&handle));
         });
         input::is_watching()
     }

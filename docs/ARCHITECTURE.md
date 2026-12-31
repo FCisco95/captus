@@ -72,6 +72,7 @@ Coordinates are always physical pixels of the virtual desktop (`capture::Rect`).
 - macOS counts in points. `mac::to_virtual` and `mac::to_points` are the only converters; `mac/mod.rs` lays the screens out as one desktop in pixels.
 - `mac/permissions.rs`: Screen Recording and Accessibility, and opening at login. Screen Recording works only after a restart of the app.
 - `mac/input.rs`: one event tap for side buttons, the user's own paste and Esc, and the sending of keys and wheel steps. Captus marks its own events so the tap skips them.
+- `mac/mice.rs`: tells a key typed by a mouse from one typed on a keyboard, through two calls Apple does not document. They are looked up at run time, so only this feature depends on them.
 - `mac/clipboard.rs`, `mac/ocr.rs`, `mac/record.rs`: pasteboard, Vision, ScreenCaptureKit recording.
 - `capture/macos.rs` keeps its ScreenCaptureKit filters until the screens or Captus's own windows change. Listing them again is slow after a pause.
 - The overlay waits at 1% opacity, not 0: macOS does not draw a window nobody can see.

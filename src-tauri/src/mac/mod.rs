@@ -6,6 +6,7 @@
 
 pub mod clipboard;
 pub mod input;
+mod mice;
 pub mod ocr;
 pub mod permissions;
 pub mod record;
