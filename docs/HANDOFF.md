@@ -6,7 +6,7 @@ Updated 2026-12-31 on main.
 
 Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; the owner opened it and its key and mouse watcher runs, so Accessibility is allowed.
 
-Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 67 passed, 7 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
+Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 72 passed, 9 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
 
 The repo is public. The site is `site/`, published to GitHub Pages on every push that touches it. It still says macOS is untested. No licence file yet.
 
@@ -19,7 +19,10 @@ New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
 
 - `captus` command (`agent.rs`): shot, text, ask, queue, saved, windows. Off by default. Shots go to a private temp folder for a day, or to the saved shots with `--keep`.
 
-New on both systems: "Capture last region" (Ctrl+Alt+L), "Bring back last shots" (Ctrl+Alt+B), "Open saved shots" in the menu, dated names for saved files.
+- Shots survive dictation: a dictation app fills the clipboard, presses Cmd+V and puts back only text. Captus notices and puts the queue back (`queue::user_pasted`).
+- "Never show Claude": windows on that list, and notifications, are left out of what the `captus` command sees. Checked with `a_hidden_window_is_not_in_the_picture`.
+
+New on both systems: notes on shots (Ctrl+Alt+N, `note.rs`), old saved shots to the Trash (`library.rs`, off by default), "Capture last region" (Ctrl+Alt+L), "Bring back last shots" (Ctrl+Alt+B), "Open saved shots" in the menu, dated names for saved files.
 
 ## Confirmed by the owner on the Mac
 
@@ -56,10 +59,10 @@ New on both systems: "Capture last region" (Ctrl+Alt+L), "Bring back last shots"
 
 ## Next step
 
-1. For each new build: `npm run tauri build -- --bundles app`, then `codesign --force --timestamp=none --identifier app.captus.desktop --sign "Captus Local Signing" <Captus.app>`, then copy it to `/Applications`. Quit the running Captus first: opening the app again only brings the running one forward. Then delete the copy in `src-tauri/target`, so only one is left.
+1. For each new build on the Mac: `npm run install:mac`. It refuses while shots wait in the queue.
 2. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
 
 ## Open questions
 
 - Which licence. Installer and signing for release (costs money).
-- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer, a theme setting, start with Windows, the `captus` command on Windows, dragging a shot out of the queue, deleting old saved shots by age.
+- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer, a theme setting, start with Windows, the `captus` command on Windows, dragging a shot out of the queue, finding an old shot by its text (it would mean storing that text, which the privacy rules forbid today).

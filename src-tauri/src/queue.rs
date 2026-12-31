@@ -125,15 +125,23 @@ pub fn pill_drag(window: WebviewWindow) {
 /// A program that pastes this soon after filling the clipboard only borrowed it. Text the user
 /// copied earlier stays.
 const BORROWED: Duration = Duration::from_millis(1200);
-/// The clipboard state `watch` saw last, and since when.
-static SEEN: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+/// The clipboard state `watch` saw last, since when, and the one before it.
+#[derive(Clone, Copy)]
+struct Seen {
+    sequence: u32,
+    since: Instant,
+    before: u32,
+}
+static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
-/// How long the clipboard has held what it holds, to about a third of a second.
-fn clipboard_age() -> Duration {
-    let now = crate::clipboard::sequence();
-    match *SEEN.lock().unwrap_or_else(|e| e.into_inner()) {
-        Some((sequence, since)) if sequence == now => since.elapsed(),
-        _ => Duration::ZERO,
+/// True when the queue was on the clipboard until a moment ago. `queue` is the state it was in
+/// then, `now` the present one. Text the user copied in between is theirs, and stays.
+fn just_replaced(seen: Option<Seen>, now: u32, queue: u32) -> bool {
+    match seen {
+        Some(seen) if seen.sequence == now => seen.before == queue && seen.since.elapsed() < BORROWED,
+        // Too recent for `watch` to have noticed.
+        Some(seen) => seen.sequence == queue,
+        None => false,
     }
 }
 
@@ -212,9 +220,12 @@ pub fn user_pasted(app: &AppHandle, by_program: bool) {
         if auto.1.is_empty() {
             return;
         }
-        if auto.0 != crate::clipboard::sequence() {
+        let now = crate::clipboard::sequence();
+        if auto.0 != now {
+            let queue = auto.0;
             drop(auto);
-            if by_program && clipboard_age() < BORROWED {
+            let seen = *SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if by_program && just_replaced(seen, now, queue) {
                 put_back(app);
             }
             return;
@@ -491,8 +502,9 @@ fn watch(app: AppHandle) {
             native::remember_foreground();
             let now = crate::clipboard::sequence();
             let mut last = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_none_or(|(sequence, _)| sequence != now) {
-                *last = Some((now, Instant::now()));
+            if last.is_none_or(|seen| seen.sequence != now) {
+                let before = last.map_or(now, |seen| seen.sequence);
+                *last = Some(Seen { sequence: now, since: Instant::now(), before });
             }
             drop(last);
             if !crate::config::get(&app).paste.watch_clipboard {
@@ -655,6 +667,20 @@ mod tests {
     fn shot(width: u32, height: u32, grey: u8) -> Shot {
         let image = RgbaImage::from_pixel(width, height, Rgba([grey, grey, grey, 255]));
         Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region, note: String::new(), plain: None }
+    }
+
+    #[test]
+    fn only_a_borrowed_clipboard_gets_the_queue_back() {
+        let (queue, copied, dictated) = (5, 6, 7);
+        let seen = |sequence, before, ago| {
+            Some(Seen { sequence, before, since: Instant::now().checked_sub(Duration::from_millis(ago)).unwrap() })
+        };
+        assert!(just_replaced(seen(queue, 1, 60_000), dictated, queue), "dictated a moment ago");
+        assert!(just_replaced(seen(dictated, queue, 200), dictated, queue), "and noticed already");
+        assert!(!just_replaced(seen(copied, queue, 5000), copied, queue), "text the user copied, then pasted");
+        assert!(!just_replaced(seen(copied, queue, 5000), dictated, queue), "dictated after copying text");
+        assert!(!just_replaced(seen(dictated, copied, 200), dictated, queue), "and noticed already");
+        assert!(!just_replaced(None, dictated, queue));
     }
 
     #[test]
