@@ -6,7 +6,7 @@ Updated 2026-12-31 on main.
 
 Works on Windows. The macOS side now compiles, passes its tests and did the main jobs in a live test on an Apple silicon Mac (macOS 26, one Retina screen). It is installed there in `/Applications`, signed with a self-signed certificate; the owner opened it and its key and mouse watcher runs, so Accessibility is allowed.
 
-Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 72 passed, 9 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
+Checks on 2026-12-31: `npm run build` passes; `cargo test --lib` on the Mac 110 passed, 9 ignored (they need permissions or files); a type check for Windows from the Mac passes. The changes have not been run on a Windows computer.
 
 The repo is public. The site is `site/`, published to GitHub Pages on every push that touches it. It still says macOS is untested. No licence file yet.
 
@@ -23,6 +23,13 @@ New for macOS (`src-tauri/src/mac/`, `capture/macos.rs`):
 - "Never show Claude": windows on that list, and notifications, are left out of what the `captus` command sees. Checked with `a_hidden_window_is_not_in_the_picture`.
 
 New on both systems: notes on shots (Ctrl+Alt+N, `note.rs`), old saved shots to the Trash (`library.rs`, off by default), "Capture last region" (Ctrl+Alt+L), "Bring back last shots" (Ctrl+Alt+B), "Open saved shots" in the menu, dated names for saved files.
+
+Hardening round on 2026-12-31 (five areas, each reviewed), all of it checked by tests and reading, not on screen:
+- Editor: "Hide secrets" (S) covers keys, passwords, cards, emails and recovery phrases. Look before sending: it misses a password on the line below its label.
+- Queue: pasted shots leave at once; a capture right after a paste no longer brings them back; pasted files stay two minutes. Captus waits 600 ms after a paste before it writes the clipboard (a chosen value).
+- Recording: one that ends by itself is kept. Overlay: closes on a screen change, after 4 s without a picture, or when a capture shortcut is pressed again. Failures show in the recorder bar.
+- Settings survive a damaged file; each shortcut row says why it fails. The install script puts the old app back if anything fails.
+- `captus`: private socket, limits for callers, hidden windows checked before and after each picture. Strict content policy and fewer window permissions. `docs/PRIVACY.md`.
 
 ## Confirmed by the owner on the Mac
 
@@ -45,6 +52,8 @@ New on both systems: notes on shots (Ctrl+Alt+N, `note.rs`), old saved shots to 
 - Moving and shrinking the pill. The settings pages. The menu bar menu. Open at login.
 - Two screens, mixed scaling.
 
+- From the hardening round: Hide secrets in the real window; two fast pastes; a capture right after a paste; capture then dictation at once; Copy all then Cmd+V; Bring back with a note; stitched mode; a recording stopped by "Stop sharing"; the messages in the recorder bar; closing the editor and the note, and dragging the recorder bar, under the new window permissions.
+
 ## Not checked by hand on Windows
 
 - The faster scrolling capture and the seam marker; the new settings look in the real app; two screens; tray clicks.
@@ -52,6 +61,10 @@ New on both systems: notes on shots (Ctrl+Alt+N, `note.rs`), old saved shots to 
 
 ## Known limits
 
+- The queue has no size limit: about 31 MB of memory for a full Retina screen.
+- A note added while the same shot is open in the editor is lost when the edit is saved.
+- Text copied within about 6 s after a dictation can be replaced by the queue.
+- Any capture shortcut closes an open overlay, also a different one.
 - The receiving app can reorder files inside one paste. "One stitched image" avoids it.
 - Pixel panel detection (`capture.pixel_panels`) is off by default. Keep it off unless reworked. macOS has no panel detection, only windows.
 - A piece cut can land inside a diagram when no empty row is near.
@@ -65,4 +78,4 @@ New on both systems: notes on shots (Ctrl+Alt+N, `note.rs`), old saved shots to 
 ## Open questions
 
 - Which licence. Installer and signing for release (costs money).
-- Not built: pin to screen, shots from a recording, auto blur of sensitive text, queue to the other computer, a theme setting, start with Windows, the `captus` command on Windows, dragging a shot out of the queue, finding an old shot by its text (it would mean storing that text, which the privacy rules forbid today).
+- Not built: pin to screen, shots from a recording, queue to the other computer, a theme setting, start with Windows, the `captus` command on Windows, dragging a shot out of the queue, finding an old shot by its text (it would mean storing that text, which the privacy rules forbid today).

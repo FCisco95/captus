@@ -164,7 +164,16 @@ pub fn cursor_points() -> CGPoint {
 }
 
 pub fn cursor() -> anyhow::Result<(i32, i32)> {
-    Ok(to_virtual(&screens()?, cursor_points()))
+    Ok(pixel_under(&screens()?, cursor_points()))
+}
+
+/// The pixel the pointer is on. At the right and bottom edge macOS puts the pointer a fraction
+/// before the end, which rounds to a pixel no screen has; the overlay would then not know which
+/// screen gets the keyboard, and Esc would do nothing.
+fn pixel_under(screens: &[Screen], p: CGPoint) -> (i32, i32) {
+    let Some(screen) = screen_at(screens, p) else { return to_virtual(screens, p) };
+    let ((x, y), r) = (screen.pixel(p), screen.pixels());
+    (x.min(r.right() - 1).max(r.x), y.min(r.bottom() - 1).max(r.y))
 }
 
 // ---- apps
@@ -319,6 +328,47 @@ mod tests {
         // Below the shorter screen on the left there is no screen: the nearest one answers.
         let (_, y) = to_virtual(&desk, CGPoint::new(-600.0, 900.0));
         assert_eq!(y, 900);
+    }
+
+    #[test]
+    fn the_pointer_is_always_on_a_screen() {
+        let desk = desk();
+        let at = |x, y| pixel_under(&desk, CGPoint::new(x, y));
+        // The bottom right corner of the main screen, as macOS reports it.
+        assert_eq!(at(1709.99, 1106.99), (3419, 2213));
+        // The right edge of the plain screen, and the bottom of the one on the left.
+        assert_eq!(at(3629.99, 0.0), (5339, -400 + 200));
+        assert_eq!(at(-0.01, 719.99), (-2560 + 1279, 719));
+        // Below a shorter screen: its last row.
+        assert_eq!(at(-600.0, 900.0).1, 719);
+        for (x, y) in [(0.0, 0.0), (1709.99, 3.0), (1710.0, 879.99), (-1280.0, 0.0), (9999.0, 9999.0)] {
+            let (px, py) = at(x, y);
+            assert!(desk.iter().any(|s| s.pixels().contains(px, py)), "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn screens_above_and_left_keep_their_place() {
+        // A plain main screen with a Retina one above it and a scaled one at the upper left.
+        let desk = lay_out(
+            &[
+                (1, at(0.0, 0.0, 1920.0, 1080.0), 1.0),
+                (2, at(0.0, -900.0, 1440.0, 900.0), 2.0),
+                (3, at(-1600.0, -1000.0, 1600.0, 1000.0), 1.5),
+            ],
+            1,
+        );
+        for (i, a) in desk.iter().enumerate() {
+            assert_eq!(rect_to_virtual(&desk, a.points), a.pixels(), "a full screen window on {}", a.id);
+            for b in &desk[i + 1..] {
+                assert_eq!(a.pixels().intersect(&b.pixels()), None);
+            }
+        }
+        for (x, y) in [(5.0, -900.0), (1439.5, -0.5), (-1600.0, -1000.0), (-2.0, -2.0), (1919.0, 1079.0)] {
+            let (px, py) = to_virtual(&desk, CGPoint::new(x, y));
+            let back = to_points(&desk, px, py);
+            assert!((back.x - x).abs() < 0.01 && (back.y - y).abs() < 0.01, "{x},{y}");
+        }
     }
 
     #[test]

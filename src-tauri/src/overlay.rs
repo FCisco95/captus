@@ -13,13 +13,18 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 #[cfg(windows)]
 use tauri::{PhysicalPosition, PhysicalSize};
 
 /// A page that has not painted after this long is broken: close the overlay, never trap the user.
 const PAINT_LIMIT: Duration = Duration::from_secs(4);
+
+/// How often an open overlay looks whether the screens are still the same.
+const SCREEN_CHECK: Duration = Duration::from_millis(400);
+/// The shortcut again closes the overlay, but not when it is only a double press.
+const DOUBLE_PRESS: Duration = Duration::from_millis(800);
 
 /// What happens with the selected rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -40,6 +45,7 @@ pub enum Purpose {
 /// One use of the overlay, from the frozen screens to confirm or cancel.
 struct Session {
     id: u64,
+    opened: Instant,
     purpose: Purpose,
     screens: Vec<(MonitorInfo, Arc<RgbaImage>)>,
     /// The first rectangle that contains the pointer is the one to highlight.
@@ -83,12 +89,37 @@ struct Open {
     index: usize,
     monitor: MonitorInfo,
     monitors: usize,
+    places: Vec<Place>,
     desktop: Rect,
     picks: Vec<Rect>,
     cursor: (i32, i32),
     purpose: Purpose,
     magnifier: bool,
     message: String,
+}
+
+/// Where a screen is in points and in pixels. The page sees a drag that goes on to another screen
+/// in the points of its own, which is only right there if both have the same scale.
+#[derive(Clone, Serialize)]
+struct Place {
+    points: [f64; 4],
+    pixels: Rect,
+    scale: f64,
+}
+
+/// Empty on Windows, where the page already gets pixels.
+fn places() -> Vec<Place> {
+    #[cfg(target_os = "macos")]
+    return crate::mac::screens()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            let (at, size) = (s.points.origin, s.points.size);
+            Place { points: [at.x, at.y, size.width, size.height], pixels: s.pixels(), scale: s.scale }
+        })
+        .collect();
+    #[cfg(windows)]
+    Vec::new()
 }
 
 fn label(index: usize) -> String {
@@ -175,26 +206,43 @@ fn may_capture(_app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Open the overlay on every screen. Does nothing if it is already open.
+/// Log it and tell the user.
+fn failed(app: &AppHandle, near: Option<Rect>, what: &str, e: &anyhow::Error) {
+    log::warn!("{what}: {e:#}");
+    crate::recording::notice(app, near, format!("{what}: {e:#}"));
+}
+
+/// Open the overlay on every screen. If it is already open, close it: a way out that works even
+/// when the page does not answer to Esc.
 pub fn begin(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
     may_capture(app)?;
-    {
+    let running = {
         let mut inner = state(app);
-        if inner.opening || inner.session.is_some() {
+        if inner.opening {
             return Ok(());
         }
-        inner.opening = true;
+        inner.opening = inner.session.is_none();
+        inner.session.as_ref().map(|s| (s.id, s.opened))
+    };
+    if let Some((id, opened)) = running {
+        if opened.elapsed() > DOUBLE_PRESS {
+            finish(app, Some(id));
+        }
+        return Ok(());
     }
     // Off the main thread: it has to keep serving the windows while the screens are read.
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(e) = open(&app, purpose) {
-            log::warn!("could not open the overlay: {e:#}");
+        // A crash in here must not leave `opening` set: no capture would ever open again.
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(&app, purpose)))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong while reading the screens")));
+        if let Err(e) = opened {
             let mut inner = state(&app);
             inner.opening = false;
             inner.question = None;
             drop(inner);
             finish(&app, None);
+            failed(&app, None, "The capture could not open", &e);
         }
     });
     Ok(())
@@ -202,6 +250,7 @@ pub fn begin(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
 
 fn open(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
     let previous = native::foreground();
+    let before = layout();
     let screens: Vec<_> = capture::grab_all()?.into_iter().map(|(m, i)| (m, Arc::new(i))).collect();
     let desktop = Rect::bounds(screens.iter().map(|(m, _)| m.rect())).context("no screen found")?;
     let settings = crate::config::get(app).capture;
@@ -228,28 +277,62 @@ fn open(app: &AppHandle, purpose: Purpose) -> anyhow::Result<()> {
         let id = inner.next;
         let ask = inner.question.take();
         inner.session =
-            Some(Session { id, purpose, screens, picks, cursor, ready: HashSet::new(), previous, ask });
+            Some(Session { id, opened: Instant::now(), purpose, screens, picks, cursor, ready: HashSet::new(), previous, ask });
         id
     };
     for (index, monitor) in monitors.iter().enumerate() {
         let window = window_for(app, index, monitor)?;
         cover(&window, monitor)?;
         native::before_paint(&window);
-        if let Some(open) = payload(app, index) {
-            app.emit_to(window.label(), "overlay-open", open)?;
+        match payload(app, index) {
+            Some(open) => app.emit_to(window.label(), "overlay-open", open)?,
+            // Closed in the meantime (Esc on a screen that was faster): this window was not there
+            // to be hidden, and would stay over the screen unseen.
+            None => native::hide(&window),
         }
     }
 
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(PAINT_LIMIT);
-        let stuck = state(&app).session.as_ref().is_some_and(|s| s.id == id && s.ready.len() < s.screens.len());
-        if stuck {
-            log::warn!("the overlay did not paint in time");
-            finish(&app, Some(id));
+        let opened = Instant::now();
+        loop {
+            std::thread::sleep(SCREEN_CHECK);
+            let stuck = {
+                let inner = state(&app);
+                let Some(s) = inner.session.as_ref().filter(|s| s.id == id) else { return };
+                // The screen with the pointer has the keyboard, so without it Esc does nothing.
+                opened.elapsed() >= PAINT_LIMIT && !s.ready.contains(&leader(&s.screens, s.cursor))
+            };
+            let why = if stuck {
+                "The capture did not open in time. Try again."
+            } else if before.is_some() && layout().is_some_and(|now| Some(now) != before) {
+                // The windows no longer cover the screens they were made for, or sit on top of
+                // each other: start over rather than leave one the user cannot reach.
+                "The screens changed, so the capture was closed. Try again."
+            } else {
+                continue;
+            };
+            log::warn!("{why}");
+            if finish(&app, Some(id)).is_some() {
+                crate::recording::notice(&app, None, why.into());
+            }
+            return;
         }
     });
     Ok(())
+}
+
+/// The screens as they are now, to notice a change. None if the system does not say.
+fn layout() -> Option<Vec<(u32, Rect)>> {
+    let mut all: Vec<_> = capture::monitors().ok()?.iter().map(|m| (m.id, m.rect())).collect();
+    all.sort_by_key(|(id, _)| *id);
+    Some(all)
+}
+
+/// The screen that gets the keyboard: the one with the pointer, else the first. Never none, or Esc
+/// would do nothing.
+fn leader<I>(screens: &[(MonitorInfo, I)], (x, y): (i32, i32)) -> usize {
+    screens.iter().position(|(m, _)| m.rect().contains(x, y)).unwrap_or(0)
 }
 
 fn payload(app: &AppHandle, index: usize) -> Option<Open> {
@@ -261,6 +344,7 @@ fn payload(app: &AppHandle, index: usize) -> Option<Open> {
         index,
         monitor: session.screens.get(index)?.0.clone(),
         monitors: session.screens.len(),
+        places: if session.screens.len() > 1 { places() } else { Vec::new() },
         desktop: Rect::bounds(session.screens.iter().map(|(m, _)| m.rect()))?,
         picks: session.picks.clone(),
         cursor: session.cursor,
@@ -338,7 +422,7 @@ fn act(app: &AppHandle, purpose: Purpose, image: RgbaImage, rect: Rect, origin: 
 /// Capture every screen at once and deliver it, with no overlay.
 pub fn fullscreen(app: &AppHandle) -> anyhow::Result<()> {
     may_capture(app)?;
-    let screens = capture::grab_all()?;
+    let screens = capture::grab_all().inspect_err(|e| failed(app, None, "The screen could not be captured", e))?;
     let app = app.clone();
     std::thread::spawn(move || {
         let desktop = Rect::bounds(screens.iter().map(|(m, _)| m.rect()));
@@ -346,7 +430,7 @@ pub fn fullscreen(app: &AppHandle) -> anyhow::Result<()> {
             Ok(image) => {
                 deliver(&app, image, Origin::Fullscreen);
             }
-            Err(e) => log::warn!("full screen capture failed: {e:#}"),
+            Err(e) => failed(&app, None, "The screen could not be captured", &e),
         }
     });
     Ok(())
@@ -363,12 +447,22 @@ pub fn capture_last_region(app: AppHandle) -> Result<(), String> {
     repeat(&app).map_err(|e| format!("{e:#}"))
 }
 
-/// The same, for the shortcut. With nothing to repeat yet it lets the user select.
+/// The same, for the shortcut. With nothing to repeat yet, or a rectangle that is no longer on the
+/// screens, it lets the user select.
 pub fn repeat(app: &AppHandle) -> anyhow::Result<()> {
-    let Some(rect) = last_region(app) else { return begin(app, Purpose::Shot) };
     may_capture(app)?;
-    deliver(app, capture::grab_rect(rect)?, Origin::Region);
+    let screens: Vec<Rect> = capture::monitors()?.iter().map(MonitorInfo::rect).collect();
+    let Some(rect) = last_region(app).filter(|r| fits(r, &screens)) else { return begin(app, Purpose::Shot) };
+    let image = capture::grab_rect(rect).inspect_err(|e| failed(app, Some(rect), "The last region could not be captured", e))?;
+    deliver(app, image, Origin::Region);
     Ok(())
+}
+
+/// Whether a remembered rectangle still lies on the screens: a part cut off would come out as a
+/// smaller picture than the user expects.
+fn fits(rect: &Rect, screens: &[Rect]) -> bool {
+    Rect::bounds(screens.iter().copied()).and_then(|all| rect.intersect(&all)) == Some(*rect)
+        && screens.iter().any(|s| s.intersect(rect).is_some())
 }
 
 /// The open session, for a page that loaded after the event. None when nothing is open.
@@ -402,7 +496,10 @@ fn encode_strips(image: &RgbaImage) -> anyhow::Result<Vec<u8>> {
             .chunks((rows * width * 4) as usize)
             .map(|part| {
                 scope.spawn(move || {
-                    let rgb: Vec<u8> = part.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                    let mut rgb = vec![0u8; part.len() / 4 * 3];
+                    for (from, to) in part.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+                        to.copy_from_slice(&from[..3]);
+                    }
                     let mut out = Vec::new();
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode(
                         &rgb,
@@ -423,7 +520,10 @@ fn encode_strips(image: &RgbaImage) -> anyhow::Result<Vec<u8>> {
         out.extend((i as u32 * rows).to_le_bytes());
         out.extend((strip.len() as u32).to_le_bytes());
     }
-    out.extend(strips.concat());
+    out.reserve(strips.iter().map(Vec::len).sum());
+    for strip in &strips {
+        out.extend_from_slice(strip);
+    }
     Ok(out)
 }
 
@@ -435,11 +535,10 @@ pub fn overlay_ready(app: AppHandle, window: WebviewWindow, session: u64) {
     let mut inner = state(&app);
     let Some(open) = inner.session.as_mut().filter(|s| s.id == session) else { return };
     open.ready.insert(index);
-    let (x, y) = open.cursor;
-    let has_pointer = open.screens.get(index).is_some_and(|(m, _)| m.rect().contains(x, y));
+    let leads = leader(&open.screens, open.cursor) == index;
     native::reveal(&window);
     drop(inner);
-    if has_pointer {
+    if leads {
         native::take_focus(&window);
     }
 }
@@ -483,8 +582,13 @@ pub fn overlay_confirm(app: AppHandle, session: u64, rect: Rect, window: bool) -
     let Some(open) = finish(&app, Some(session)) else { return Ok(()) };
     let origin = if window { Origin::Window } else { Origin::Region };
     let desktop = Rect::bounds(open.screens.iter().map(|(m, _)| m.rect())).ok_or("no screen found")?;
-    let rect = rect.intersect(&desktop).ok_or("the selection is outside every screen")?;
-    let image = capture::crop_across(&open.screens, rect).map_err(|e| format!("{e:#}"))?;
+    let picked = rect.intersect(&desktop).context("the selection is outside every screen");
+    let (rect, image) = picked
+        .and_then(|rect| Ok((rect, capture::crop_across(&open.screens, rect)?)))
+        .map_err(|e| {
+            failed(&app, None, "The capture failed", &e);
+            format!("{e:#}")
+        })?;
     state(&app).last = Some(rect);
     if let Some(question) = open.ask {
         let _ = question.picked.send(image);
@@ -493,7 +597,12 @@ pub fn overlay_confirm(app: AppHandle, session: u64, rect: Rect, window: bool) -
     // A plain thread, because recording and text recognition may take long or need their own.
     std::thread::spawn(move || {
         if let Err(e) = act(&app, open.purpose, image, rect, origin) {
-            log::warn!("{:?} failed after the selection: {e:#}", open.purpose);
+            match open.purpose {
+                Purpose::Text => failed(&app, Some(rect), "The text could not be copied", &e),
+                // `recording::start` shows its own message.
+                Purpose::Record => log::warn!("the recording did not start: {e:#}"),
+                _ => failed(&app, Some(rect), "The capture failed", &e),
+            }
         }
     });
     Ok(())
@@ -502,6 +611,38 @@ pub fn overlay_confirm(app: AppHandle, session: u64, rect: Rect, window: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    #[test]
+    fn a_last_region_off_the_screens_is_not_repeated() {
+        let two = [rect(0, 0, 1920, 1080), rect(1920, 0, 1920, 1080)];
+        assert!(fits(&rect(2000, 10, 300, 200), &two));
+        assert!(fits(&rect(1800, 10, 300, 200), &two), "across both");
+        assert!(!fits(&rect(2000, 10, 300, 200), &two[..1]), "its screen was unplugged");
+        assert!(!fits(&rect(1800, 10, 300, 200), &two[..1]), "half of it is gone");
+        assert!(!fits(&rect(0, 0, 10, 10), &[]));
+        // In a gap between screens there is nothing to see.
+        let gap = [rect(0, 0, 100, 100), rect(200, 200, 100, 100)];
+        assert!(!fits(&rect(210, 10, 50, 50), &gap));
+    }
+
+    #[test]
+    fn one_screen_always_gets_the_keyboard() {
+        let screen = |id, r: Rect| {
+            let info = MonitorInfo {
+                id, name: String::new(), x: r.x, y: r.y, width: r.width, height: r.height, scale: 1.0, primary: id == 1,
+            };
+            (info, ())
+        };
+        let screens = [screen(1, rect(0, 0, 100, 100)), screen(2, rect(-200, 0, 100, 100))];
+        assert_eq!(leader(&screens, (50, 50)), 0);
+        assert_eq!(leader(&screens, (-150, 99)), 1);
+        assert_eq!(leader(&screens, (-50, 50)), 0, "in the gap between them");
+        assert_eq!(leader(&screens, (100, 100)), 0, "just past the corner");
+    }
 
     #[test]
     fn strips_cover_the_whole_image() {

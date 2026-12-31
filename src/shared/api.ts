@@ -12,6 +12,8 @@ export interface ShotMeta {
   origin: Origin;
   /** The user's note, already drawn above the picture. */
   note: string;
+  /** Changes when the picture does. The id stays. */
+  version: number;
 }
 
 export const queueList = () => invoke<ShotMeta[]>("queue_list");

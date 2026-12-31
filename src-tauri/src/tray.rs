@@ -2,6 +2,7 @@
 //! Frontend: src/settings/ (settings.html), label `settings`.
 
 use crate::hotkeys::{self, Action};
+use std::sync::Mutex;
 use std::time::Duration;
 use crate::config::PillView;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -177,6 +178,19 @@ pub fn flash(app: &AppHandle, words: &'static str) {
     });
 }
 
+/// Hide the queue, or show it the way it was before it was hidden.
+fn switched(now: PillView) -> PillView {
+    static BEFORE: Mutex<PillView> = Mutex::new(PillView::Full);
+    let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+    match now {
+        PillView::Hidden => *before,
+        shown => {
+            *before = shown;
+            PillView::Hidden
+        }
+    }
+}
+
 fn tooltip(queued: usize) -> String {
     match queued {
         0 => "Captus".into(),
@@ -213,7 +227,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             if id == "auto" {
                 config.paste.auto_queue = !config.paste.auto_queue;
             } else {
-                config.paste.pill = if config.paste.pill == PillView::Hidden { PillView::Full } else { PillView::Hidden };
+                config.paste.pill = switched(config.paste.pill);
             }
             if let Err(e) = crate::config::set(app, config) {
                 eprintln!("captus: setting not saved: {e:#}");
@@ -273,6 +287,15 @@ fn build_settings(app: &AppHandle) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hiding_the_queue_remembers_how_it_was_shown() {
+        use super::{switched, PillView};
+        for shown in [PillView::Mini, PillView::Full] {
+            assert_eq!(switched(shown), PillView::Hidden);
+            assert_eq!(switched(PillView::Hidden), shown);
+        }
+    }
+
     #[test]
     fn the_tooltip_counts_queued_shots() {
         assert_eq!(super::tooltip(0), "Captus");

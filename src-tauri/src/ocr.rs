@@ -8,6 +8,8 @@ use image::RgbaImage;
 use std::borrow::Cow;
 use tauri::AppHandle;
 
+pub mod secrets;
+
 /// Small text reads much better enlarged, so images up to this many pixels are doubled.
 const DOUBLE_UP_TO_PIXELS: u64 = 1_500_000;
 /// The recogniser finds nothing in very small images, so they are padded to this side.
@@ -24,17 +26,110 @@ pub fn recognize(image: &RgbaImage) -> anyhow::Result<String> {
     if image.width() == 0 || image.height() == 0 {
         return Ok(String::new());
     }
-    platform::recognize(image)
+    let lines = platform::read(image, true)?;
+    Ok(lines.iter().map(|line| join(line).0).collect::<Vec<_>>().join("\n"))
 }
 
-/// The text of one shot in the queue (the editor's "copy text").
+/// A word and where it is, in pixels from the top left.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Word {
+    pub text: String,
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A part of an image, in its own pixels.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Where the image shows something that looks like a secret. The text itself goes nowhere.
+pub fn find_secrets(image: &RgbaImage) -> anyhow::Result<Vec<Area>> {
+    if image.width() == 0 || image.height() == 0 {
+        return Ok(Vec::new());
+    }
+    // Correcting spelling would change the very strings looked for.
+    Ok(secret_areas(&platform::read(image, false)?, image.width(), image.height()))
+}
+
+/// The words of a line with a space between them, and the bytes each word takes.
+fn join(line: &[Word]) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut text = String::new();
+    let mut places = Vec::with_capacity(line.len());
+    for word in line {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let start = text.len();
+        text.push_str(&word.text);
+        places.push(start..text.len());
+    }
+    (text, places)
+}
+
+/// One box for each secret on a line. Whole words are covered, with a margin, because the boxes
+/// of the recogniser cut close to the letters.
+fn secret_areas(lines: &[Vec<Word>], width: u32, height: u32) -> Vec<Area> {
+    let joined: Vec<_> = lines.iter().map(|line| join(line)).collect();
+    let texts: Vec<String> = joined.iter().map(|(text, _)| text.clone()).collect();
+    // The words to cover, by line. Hits that share or touch a word become one box.
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    for (line, hit) in secrets::find(&texts) {
+        let touched = |place: &std::ops::Range<usize>| place.start < hit.end && hit.start < place.end;
+        let places = &joined[line].1;
+        if let (Some(first), Some(last)) = (places.iter().position(touched), places.iter().rposition(touched)) {
+            spans.push((line, first, last));
+        }
+    }
+    spans.sort_unstable();
+    spans.dedup_by(|next, kept| {
+        let same = next.0 == kept.0 && next.1 <= kept.2;
+        if same {
+            kept.2 = kept.2.max(next.2);
+        }
+        same
+    });
+    spans
+        .into_iter()
+        .map(|(line, first, last)| {
+            let words = &lines[line][first..=last];
+            let edge = |pick: fn(f64, f64) -> f64, of: fn(&Word) -> f64| words.iter().map(of).reduce(pick).unwrap_or(0.0);
+            let (left, top) = (edge(f64::min, |w| w.left), edge(f64::min, |w| w.top));
+            let (right, bottom) = (edge(f64::max, |w| w.left + w.width), edge(f64::max, |w| w.top + w.height));
+            let tall = words.iter().map(|w| w.height).fold(0.0, f64::max);
+            let (side, above) = ((tall * 0.3).max(2.0), (tall * 0.15).max(2.0));
+            let (x, y) = ((left - side).max(0.0), (top - above).max(0.0));
+            Area {
+                x,
+                y,
+                w: (right + side).min(f64::from(width)) - x,
+                h: (bottom + above).min(f64::from(height)) - y,
+            }
+        })
+        .filter(|area| area.w > 0.0 && area.h > 0.0)
+        .collect()
+}
+
+/// Copy the text of one shot in the queue (the editor's "Copy text"). False if it shows none.
+/// Rust fills the clipboard: a webview refuses to when reading took longer than a click counts.
 #[tauri::command]
-pub async fn ocr_shot(app: AppHandle, id: u64) -> Result<String, String> {
+pub async fn ocr_shot(app: AppHandle, id: u64) -> Result<bool, String> {
     let shot = crate::core::store(&app).get(id).ok_or("That screenshot is no longer in the queue")?;
-    tauri::async_runtime::spawn_blocking(move || recognize(&shot.image))
+    let text = tauri::async_runtime::spawn_blocking(move || recognize(&shot.image))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| format!("{e:#}"))?;
+    if text.trim().is_empty() {
+        return Ok(false);
+    }
+    crate::clipboard::write_text(&app, &text).map_err(|e| format!("{e:#}"))?;
+    Ok(true)
 }
 
 #[cfg(windows)]
@@ -45,18 +140,20 @@ mod platform {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
 
-    pub fn recognize(image: &RgbaImage) -> anyhow::Result<String> {
+    /// This recogniser does not correct spelling, so there is nothing to turn off.
+    pub fn read(image: &RgbaImage, _correct: bool) -> anyhow::Result<Vec<Vec<Word>>> {
         // A thread of our own: waiting on a WinRT call from the UI thread can deadlock.
         std::thread::scope(|scope| {
             scope.spawn(|| run(image)).join().map_err(|_| anyhow::anyhow!("text recognition crashed"))?
         })
     }
 
-    fn run(image: &RgbaImage) -> anyhow::Result<String> {
+    fn run(image: &RgbaImage) -> anyhow::Result<Vec<Vec<Word>>> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().context(
             "Windows has no text recognition for your languages. Add one in Settings > Time & language.",
         )?;
         let max = OcrEngine::MaxImageDimension()?;
+        let grown = growth(image, max);
         let image = prepare(image, max);
         let mut lines = Vec::new();
         for tile in tiles(image.height(), max, TILE_OVERLAP) {
@@ -74,14 +171,23 @@ mod platform {
                 part.height() as i32,
             )?;
             for line in engine.RecognizeAsync(&bitmap)?.get()?.Lines()? {
-                let first_word = line.Words()?.GetAt(0)?.BoundingRect()?;
-                let middle = tile.top + (first_word.Y + first_word.Height / 2.0).max(0.0) as u32;
-                if tile.owns(middle) {
-                    lines.push(line.Text()?.to_string());
+                let mut words = Vec::new();
+                for word in line.Words()? {
+                    let at = word.BoundingRect()?;
+                    words.push(Word {
+                        text: word.Text()?.to_string(),
+                        left: at.X.into(),
+                        top: at.Y.into(),
+                        width: at.Width.into(),
+                        height: at.Height.into(),
+                    });
+                }
+                if words.first().is_some_and(|w| tile.owns(tile.top + (w.top + w.height / 2.0).max(0.0) as u32)) {
+                    lines.push(back(words, tile.top, grown));
                 }
             }
         }
-        Ok(lines.join("\n"))
+        Ok(lines)
     }
 }
 
@@ -92,7 +198,8 @@ mod platform {
     /// Vision shrinks very large pictures, which loses small text, so tall ones go in slices.
     const MAX: u32 = 4000;
 
-    pub fn recognize(image: &RgbaImage) -> anyhow::Result<String> {
+    pub fn read(image: &RgbaImage, correct: bool) -> anyhow::Result<Vec<Vec<Word>>> {
+        let grown = growth(image, MAX);
         let image = prepare(image, MAX);
         let mut lines = Vec::new();
         for tile in tiles(image.height(), MAX, TILE_OVERLAP) {
@@ -101,13 +208,13 @@ mod platform {
             } else {
                 Cow::Owned(imageops::crop_imm(&*image, 0, tile.top, image.width(), tile.height).to_image())
             };
-            for (middle, text) in crate::mac::ocr::lines(crate::mac::ocr::recognize(&part)?) {
+            for (middle, words) in crate::mac::ocr::lines(crate::mac::ocr::recognize(&part, correct)?) {
                 if tile.owns(tile.top + middle.max(0.0) as u32) {
-                    lines.push(text);
+                    lines.push(back(words, tile.top, grown));
                 }
             }
         }
-        Ok(lines.join("\n"))
+        Ok(lines)
     }
 }
 
@@ -121,6 +228,23 @@ fn scaled_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     } else {
         (width, height)
     }
+}
+
+/// How much larger than the image the picture given to the recogniser is.
+fn growth(image: &RgbaImage, max: u32) -> (f64, f64) {
+    let (width, height) = scaled_size(image.width(), image.height(), max);
+    (f64::from(width) / f64::from(image.width()), f64::from(height) / f64::from(image.height()))
+}
+
+/// Words found in a slice, moved back to where they are in the image.
+fn back(mut words: Vec<Word>, tile_top: u32, grown: (f64, f64)) -> Vec<Word> {
+    for word in &mut words {
+        word.left /= grown.0;
+        word.width /= grown.0;
+        word.top = (word.top + f64::from(tile_top)) / grown.1;
+        word.height /= grown.1;
+    }
+    words
 }
 
 /// Scale, then pad very small images with their corner colour.
@@ -210,6 +334,33 @@ mod tests {
         assert_eq!(scaled_size(3440, 1440, 10000), (3440, 1440));
         assert_eq!(scaled_size(5200, 1000, 2600), (2600, 500));
         assert_eq!(scaled_size(1400, 100, 2600), (1400, 100));
+    }
+
+    fn word(text: &str, left: f64, top: f64, width: f64) -> Word {
+        Word { text: text.into(), left, top, width, height: 20.0 }
+    }
+
+    #[test]
+    fn a_secret_becomes_one_box_over_its_words() {
+        let lines = vec![
+            vec![word("Total", 0.0, 0.0, 50.0), word("42", 60.0, 0.0, 20.0)],
+            vec![
+                word("Card", 10.0, 40.0, 40.0),
+                word("4242", 60.0, 40.0, 40.0),
+                word("4242", 110.0, 41.0, 40.0),
+                word("4242", 160.0, 40.0, 40.0),
+                word("4242", 210.0, 40.0, 40.0),
+            ],
+        ];
+        assert_eq!(secret_areas(&lines, 252, 100), [Area { x: 54.0, y: 37.0, w: 198.0, h: 27.0 }]);
+        assert!(secret_areas(&lines[..1], 252, 100).is_empty());
+    }
+
+    #[test]
+    fn words_go_back_to_their_place_in_the_image() {
+        let words = back(vec![word("a", 100.0, 30.0, 40.0)], 170, (2.0, 2.0));
+        assert_eq!(words, [Word { height: 10.0, ..word("a", 50.0, 100.0, 20.0) }]);
+        assert_eq!(growth(&RgbaImage::new(5000, 1000), 2500), (0.5, 0.5));
     }
 
     #[test]

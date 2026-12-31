@@ -29,6 +29,11 @@ export function record(event: KeyboardEvent): Recorded {
   if (!event.ctrlKey && !event.altKey && !event.metaKey && !ALONE.test(key)) {
     return { problem: isMac() ? "Add Ctrl, Option or Cmd" : "Add Ctrl, Alt or Win" };
   }
+  // Captus would take these from every app.
+  const main = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (main && !event.altKey && !event.shiftKey && /^[ACVXZ]$/.test(key)) {
+    return { problem: "Every app needs that one for copy, paste or undo. Add another key" };
+  }
   const parts = [
     event.ctrlKey && "Ctrl",
     event.altKey && "Alt",

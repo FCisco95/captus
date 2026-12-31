@@ -44,6 +44,11 @@ body,
   border-left: 1px solid var(--border);
 }
 
+/* A little narrower, so every button fits one row at the smallest width. */
+.group:first-child button {
+  width: 25px;
+}
+
 .spacer {
   flex: 1;
 }

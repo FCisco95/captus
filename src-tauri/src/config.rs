@@ -3,7 +3,7 @@
 //! section (with `#[serde(default)]`), nothing else.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -242,12 +242,25 @@ impl Config {
                 used.push(button.clone());
             }
         }
+        for dir in [&mut self.after_capture.save_dir, &mut self.recording.save_dir] {
+            *dir = from_home(dir, std::env::home_dir());
+        }
         self.paste.sequence_delay_ms = self.paste.sequence_delay_ms.min(5_000);
         self.recording.fps = self.recording.fps.clamp(1, 60);
         if !matches!(self.recording.format.as_str(), "mp4" | "gif") {
             self.recording.format = Recording::default().format;
         }
         self
+    }
+}
+
+/// "~/Shots" as a full path. Only a shell knows what "~" means.
+fn from_home(dir: &str, home: Option<PathBuf>) -> String {
+    let dir = dir.trim();
+    let rest = dir.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\']));
+    match (rest, home) {
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])).to_string_lossy().into_owned(),
+        _ => dir.to_string(),
     }
 }
 
@@ -266,18 +279,120 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
 
 fn parse(text: &str) -> serde_json::Result<Config> {
     // Notepad may add a byte order mark, which serde_json refuses.
-    serde_json::from_str::<Config>(text.trim_start_matches('\u{feff}')).map(Config::sanitized)
+    let text = text.trim_start_matches('\u{feff}');
+    // Read as an object first: serde would take "[]" for settings that are all missing.
+    serde_json::from_str::<serde_json::Map<_, _>>(text)?;
+    serde_json::from_str::<Config>(text).map(Config::sanitized)
 }
+
+/// Every field that can still be used from a file with wrong values in it. None if it is not JSON.
+fn salvage(text: &str) -> Option<Config> {
+    use serde_json::Value;
+    let Value::Object(found) = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()? else { return None };
+    let mut good = serde_json::to_value(Config::default()).ok()?;
+    for (section, fields) in found {
+        let Value::Object(fields) = fields else { continue };
+        for (name, mut value) in fields {
+            // One wrong word must not empty the whole list.
+            if let Value::Array(items) = &mut value {
+                items.retain(Value::is_string);
+            }
+            let Some(slot) = good.get_mut(&section).and_then(|s| s.get_mut(&name)) else { continue };
+            let before = std::mem::replace(slot, value);
+            if Config::deserialize(&good).is_err() {
+                good[&section][&name] = before;
+            }
+        }
+    }
+    Config::deserialize(good).ok().map(Config::sanitized)
+}
+
+/// What was wrong with the file at the start, for the settings window. It names no values.
+static PROBLEM: Mutex<Option<&str>> = Mutex::new(None);
 
 pub fn load(app: &AppHandle) -> Config {
     let Some(path) = path(app) else { return Config::default() };
-    let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
-    parse(&text).unwrap_or_else(|e| {
-        eprintln!("captus: config.json not understood, using defaults: {e}");
-        // The next save would overwrite it, so keep a copy.
-        let _ = std::fs::copy(&path, path.with_extension("json.bad"));
-        Config::default()
-    })
+    let (config, problem) = load_from(&path);
+    if let Some(problem) = problem {
+        eprintln!("captus: {problem}");
+        *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(problem);
+    }
+    config
+}
+
+/// The settings, and what to tell the user if the file was damaged. A damaged file is copied to
+/// `config.json.bad` and then replaced, so the next start does not complain again.
+fn load_from(path: &Path) -> (Config, Option<&'static str>) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // The first start, or the user deleted the file to begin again.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
+        Err(_) => return (last_saved(path).unwrap_or_default(), Some("The settings file could not be read. Your last saved settings are used where possible.")),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if let Ok(config) = parse(&text) {
+        // From a version that did not write the second copy yet.
+        let last = path.with_extension("json.last");
+        if !last.exists() {
+            let _ = std::fs::write(last, &bytes);
+        }
+        return (config, None);
+    }
+    let kept = std::fs::write(path.with_extension("json.bad"), &bytes).is_ok();
+    let (config, problem) = recovered(path, &text);
+    // Never over the only copy of the damaged file.
+    if kept {
+        if let Err(e) = save_to(path, &config) {
+            eprintln!("captus: the repaired settings were not saved: {e:#}");
+        }
+    }
+    (config, Some(problem))
+}
+
+/// The best settings left after damage, and what to say about them.
+fn recovered(path: &Path, text: &str) -> (Config, &'static str) {
+    if let Some(mut config) = salvage(text) {
+        // A shorter list would show Claude windows the user had hidden.
+        if config.agent.allow && !hidden_is_whole(text, &config) {
+            config.agent.allow = false;
+            return (config, "Some settings in the file were not valid and went back to their defaults. Claude's access is off, because the list of apps it may not see was damaged: check that list, then turn it on again. The old file is kept as config.json.bad.");
+        }
+        return (config, "Some settings in the file were not valid and went back to their defaults. The old file is kept as config.json.bad.");
+    }
+    match last_saved(path) {
+        Some(config) => (config, "The settings file was damaged. Your last saved settings are back. The damaged file is kept as config.json.bad."),
+        None => (Config::default(), "The settings file was damaged, so all settings are back to their defaults. The damaged file is kept as config.json.bad."),
+    }
+}
+
+/// Whether the list of hidden apps came through the damage exactly as it was written.
+fn hidden_is_whole(text: &str, config: &Config) -> bool {
+    let found: Option<serde_json::Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok();
+    let list = found.as_ref().and_then(|f| f.get("agent")?.get("hidden")?.as_array());
+    list.is_some_and(|list| list.iter().map(|w| w.as_str()).eq(config.agent.hidden.iter().map(|w| Some(w.as_str()))))
+}
+
+/// The second copy that every save writes.
+fn last_saved(path: &Path) -> Option<Config> {
+    parse(&std::fs::read_to_string(path.with_extension("json.last")).ok()?).ok()
+}
+
+/// Written aside and renamed, so a crash or a full disk cannot leave half a file.
+fn save_to(path: &Path, config: &Config) -> anyhow::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(config)?;
+    let draft = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&draft)?;
+    file.write_all(text.as_bytes())?;
+    // Without this a power cut can keep the new name and lose the content.
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&draft, path)?;
+    let _ = std::fs::write(path.with_extension("json.last"), text);
+    Ok(())
 }
 
 pub fn get(app: &AppHandle) -> Config {
@@ -292,13 +407,7 @@ pub fn set(app: &AppHandle, config: Config) -> anyhow::Result<()> {
         // Held while writing, so two saves cannot mix.
         let mut current = state.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = path(app) {
-            if let Some(dir) = p.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            // Written aside and renamed, so a crash cannot leave half a file.
-            let draft = p.with_extension("json.tmp");
-            std::fs::write(&draft, serde_json::to_string_pretty(&config)?)?;
-            std::fs::rename(&draft, &p)?;
+            save_to(&p, &config)?;
         }
         *current = config.clone();
     }
@@ -317,9 +426,93 @@ pub fn config_set(app: AppHandle, config: Config) -> Result<(), String> {
     set(&app, config).map_err(|e| e.to_string())
 }
 
+/// What was wrong with the settings file when Captus started, if anything.
+#[tauri::command]
+pub fn config_problem() -> Option<&'static str> {
+    *PROBLEM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("captus-config-{name}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    #[test]
+    fn one_wrong_field_falls_back_alone() {
+        let file = test_file("field");
+        let text = r#"{"hotkeys":{"region":"Ctrl+Alt+Q","text":7},"paste":{"mode":"from_a_newer_version","auto_queue":false},
+            "after_capture":{"keep_days":-3,"save_dir":"/shots"},"recording":"wrong","agent":{"allow":true,"hidden":["Mine",5]}}"#;
+        std::fs::write(&file, text).unwrap();
+        let (config, problem) = load_from(&file);
+        assert!(problem.is_some());
+        assert_eq!((config.hotkeys.region.as_str(), config.hotkeys.text.as_str()), ("Ctrl+Alt+Q", "Ctrl+Alt+T"));
+        assert_eq!((config.paste.mode, config.paste.auto_queue), (PasteMode::Files, false));
+        assert_eq!((config.after_capture.keep_days, config.after_capture.save_dir.as_str()), (0, "/shots"));
+        assert_eq!(config.recording, Recording::default());
+        assert_eq!((config.agent.allow, config.agent.hidden), (false, vec!["Mine".to_string()]));
+        assert_eq!(std::fs::read_to_string(file.with_extension("json.bad")).unwrap(), text);
+        let (again, problem) = load_from(&file);
+        assert_eq!((again.hotkeys.region.as_str(), problem), ("Ctrl+Alt+Q", None), "said once, not at every start");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_gives_the_last_saved_settings_back() {
+        let file = test_file("damaged");
+        assert_eq!(load_from(&file), (Config::default(), None), "the first start is not a problem");
+        let mut mine = Config::default();
+        mine.hotkeys.region = "Ctrl+Alt+Q".into();
+        save_to(&file, &mine).unwrap();
+        assert_eq!(load_from(&file), (mine.clone(), None));
+        assert!(!file.with_extension("json.tmp").exists());
+        for damage in [&b""[..], b"{\"hotkeys\":{\"region\":\"Ct", b"\0\0\0\0", b"\xff\xfe{", b"[]", b"null"] {
+            std::fs::write(&file, damage).unwrap();
+            let (config, problem) = load_from(&file);
+            assert_eq!(config, mine);
+            assert!(problem.is_some());
+            assert_eq!(std::fs::read(file.with_extension("json.bad")).unwrap(), damage);
+        }
+        std::fs::remove_file(file.with_extension("json.last")).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let (config, problem) = load_from(&file);
+        assert_eq!(config, Config::default());
+        assert!(problem.is_some());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn damage_to_the_hidden_list_turns_the_command_off() {
+        let file = test_file("hidden");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let read = |agent: &str| {
+            std::fs::write(&file, format!("{{\"hotkeys\":7,\"agent\":{agent}}}")).unwrap();
+            let (config, problem) = load_from(&file);
+            assert!(problem.is_some(), "{agent}");
+            config.agent
+        };
+        let whole = read(r#"{"allow":true,"hidden":["Diary"]}"#);
+        assert!(whole.allow);
+        assert_eq!(whole.hidden, ["Diary"]);
+        for broken in [r#"{"allow":true,"hidden":["Diary",5]}"#, r#"{"allow":true,"hidden":"Diary"}"#, r#"{"allow":true}"#] {
+            assert!(!read(broken).allow, "{broken}");
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_folder_may_start_at_home() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(from_home(" ~/Shots ", home.clone()), Path::new("/home/me").join("Shots").to_string_lossy());
+        assert_eq!(from_home("/a/~b", home.clone()), "/a/~b");
+        assert_eq!(from_home("~other/x", home), "~other/x");
+        assert_eq!(from_home("", None), "");
+    }
 
     #[test]
     fn an_empty_or_partial_file_loads_with_defaults() {

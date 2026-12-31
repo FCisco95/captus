@@ -21,7 +21,8 @@ export type BoxShape = Base & { kind: "rect" | "ellipse"; box: Rect; color: stri
 export type PathShape = Base & { kind: "pen" | "highlighter"; points: Point[]; color: string; width: number };
 export type TextShape = Base & { kind: "text"; at: Point; text: string; color: string; size: number };
 export type StepShape = Base & { kind: "step"; at: Point; color: string; radius: number };
-export type HideShape = Base & { kind: "blur" | "pixelate"; box: Rect; seed: number };
+/** `solid` covers the box with one flat colour, for secrets: not even its colours remain. */
+export type HideShape = Base & { kind: "blur" | "pixelate"; box: Rect; seed: number; solid?: boolean };
 export type Shape = LineShape | BoxShape | PathShape | TextShape | StepShape | HideShape;
 
 export interface Doc {
@@ -113,7 +114,11 @@ export function stepNumber(shapes: Shape[], id: number): number {
 }
 
 /** Redactions lie under everything else, so arrows and labels stay sharp. */
-export const drawOrder = (shapes: Shape[]): Shape[] => [...shapes.filter(isHiding), ...shapes.filter((s) => !isHiding(s))];
+export const drawOrder = (shapes: Shape[]): Shape[] => {
+  // Blur is made from the original pixels, so it must never land on top of a covered secret.
+  const layer = (s: Shape) => (!isHiding(s) ? 2 : s.solid ? 1 : 0);
+  return [0, 1, 2].flatMap((n) => shapes.filter((s) => layer(s) === n));
+};
 
 export function bounds(s: Shape, measure: Measure): Rect {
   switch (s.kind) {

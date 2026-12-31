@@ -2,6 +2,7 @@
 //! directly, hands over sRGB whatever the screen's own colours are, and can leave out Captus's own
 //! panels. Needs the Screen Recording permission.
 
+use crate::agent::fold;
 use super::{MonitorInfo, Rect, Target, WindowInfo};
 use crate::mac::{self, Screen};
 use anyhow::Context;
@@ -265,22 +266,29 @@ pub fn grab_rect(rect: Rect) -> anyhow::Result<RgbaImage> {
 
 /// The windows an AI tool must not see: those with one of the words, and all notifications.
 fn unwanted(content: &SCShareableContent, words: &[String]) -> Vec<Retained<SCWindow>> {
-    let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<String> = words.iter().map(|w| fold(w)).filter(|w| !w.is_empty()).collect();
+    // The older window list can name the same window differently. Either name hides it.
+    let mut listed = std::collections::HashSet::new();
+    for w in window_list().iter().flat_map(|list| list.iter()) {
+        if matches_any(&[&text(&w, "kCGWindowOwnerName"), &text(&w, "kCGWindowName")], &words) {
+            listed.insert(number(&w, "kCGWindowNumber").unwrap_or(0.0) as u32);
+        }
+    }
     // SAFETY: plain reads.
     let wanted_out = |w: &SCWindow| unsafe {
         let app = w.owningApplication();
         let id = app.as_ref().map(|a| a.bundleIdentifier().to_string()).unwrap_or_default();
         let name = app.map(|a| a.applicationName().to_string()).unwrap_or_default();
         let title = w.title().map(|t| t.to_string()).unwrap_or_default();
-        id == "com.apple.notificationcenterui" || matches_any(&[&id, &name, &title], &words)
+        id == "com.apple.notificationcenterui" || listed.contains(&w.windowID()) || matches_any(&[&id, &name, &title], &words)
     };
     // SAFETY: as above.
     unsafe { content.windows() }.iter().filter(|w| wanted_out(w)).collect()
 }
 
-/// `words` are lowercase and not empty.
+/// `words` are folded and not empty.
 fn matches_any(texts: &[&str], words: &[String]) -> bool {
-    texts.iter().map(|t| t.to_lowercase()).any(|t| words.iter().any(|w| t.contains(w)))
+    texts.iter().map(|t| fold(t)).any(|t| words.iter().any(|w| t.contains(w)))
 }
 
 pub fn matching_windows(words: &[String]) -> anyhow::Result<Vec<u32>> {

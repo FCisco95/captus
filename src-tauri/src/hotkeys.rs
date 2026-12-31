@@ -70,6 +70,8 @@ pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send
         prepare();
         if let Err(e) = action.call(&app) {
             eprintln!("captus: {action:?} failed: {e:#}");
+            #[cfg(target_os = "macos")]
+            crate::tray::flash(&app, "Did not work");
         }
     });
 }

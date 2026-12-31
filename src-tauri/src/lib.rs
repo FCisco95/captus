@@ -70,8 +70,14 @@ pub fn run() {
                 }
             }
             #[cfg(target_os = "macos")]
-            if !mac::permissions::all_granted() {
-                tray::open_settings(&handle)?;
+            let missing = !mac::permissions::all_granted();
+            #[cfg(windows)]
+            let missing = false;
+            // The settings window says what is missing, or what was wrong with the settings file.
+            if missing || config::config_problem().is_some() {
+                if let Err(e) = tray::open_settings(&handle) {
+                    eprintln!("captus: settings not opened: {e:#}");
+                }
             }
             Ok(())
         })
@@ -97,6 +103,7 @@ pub fn run() {
             queue::pill_thumb,
             queue::pill_drag,
             // [commands:editor] editor.rs
+            editor::editor_secrets,
             editor::editor_open,
             editor::editor_current,
             editor::editor_closed,
@@ -109,6 +116,7 @@ pub fn run() {
             note::note_save,
             note::note_closed,
             // [commands:shell] tray.rs and hotkeys.rs
+            config::config_problem,
             hotkeys::hotkey_status,
             hotkeys::hotkeys_pause,
             hotkeys::hotkeys_resume,

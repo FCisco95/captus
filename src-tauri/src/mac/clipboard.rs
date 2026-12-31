@@ -75,8 +75,15 @@ fn put(items: Vec<Retained<NSPasteboardItem>>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn write_image(image: &RgbaImage) -> anyhow::Result<()> {
-    let png = NSData::from_vec(crate::core::png_bytes(image)?);
+/// The picture as PNG.
+pub type Packed = Vec<u8>;
+
+pub fn pack(image: &RgbaImage) -> anyhow::Result<Packed> {
+    crate::core::png_bytes(image)
+}
+
+pub fn write_image(_image: &RgbaImage, packed: &Packed) -> anyhow::Result<()> {
+    let png = NSData::with_bytes(packed);
     let item = NSPasteboardItem::new();
     // SAFETY: a constant of AppKit.
     anyhow::ensure!(item.setData_forType(&png, unsafe { NSPasteboardTypePNG }), "the clipboard refused the image");
@@ -165,7 +172,7 @@ mod tests {
         let mut image = RgbaImage::from_pixel(5, 4, image::Rgba([10, 20, 30, 255]));
         image.put_pixel(2, 1, image::Rgba([200, 30, 10, 255]));
         let count = sequence();
-        write_image(&image).unwrap();
+        write_image(&image, &pack(&image).unwrap()).unwrap();
         assert_ne!(sequence(), count);
         assert!(holds_foreign_image());
         assert_eq!(read_image().unwrap(), image);

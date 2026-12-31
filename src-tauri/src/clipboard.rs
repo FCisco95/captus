@@ -20,10 +20,12 @@ use tauri::AppHandle;
 struct Own {
     sequence: u32,
     image: Option<u64>,
+    /// The last write was a picture, not text or files.
+    picture: bool,
 }
 
 /// Held while writing or reading, so the watcher cannot see a write before it is recorded.
-static OWN: Mutex<Own> = Mutex::new(Own { sequence: 0, image: None });
+static OWN: Mutex<Own> = Mutex::new(Own { sequence: 0, image: None, picture: false });
 
 fn lock() -> MutexGuard<'static, Own> {
     OWN.lock().unwrap_or_else(|e| e.into_inner())
@@ -31,7 +33,28 @@ fn lock() -> MutexGuard<'static, Own> {
 
 /// Copy one image.
 pub fn write_image(_app: &AppHandle, image: &RgbaImage) -> anyhow::Result<()> {
-    put_image(image)
+    write_packed(image, &pack(image)?)
+}
+
+/// A picture made ready for the clipboard.
+pub(crate) struct Packed {
+    data: platform::Packed,
+    print: u64,
+}
+
+/// The slow part of copying a picture. The clipboard is not touched yet.
+pub(crate) fn pack(image: &RgbaImage) -> anyhow::Result<Packed> {
+    Ok(Packed { data: platform::pack(image)?, print: fingerprint(image) })
+}
+
+/// The quick part. `packed` was made from `image`.
+pub(crate) fn write_packed(image: &RgbaImage, packed: &Packed) -> anyhow::Result<()> {
+    let mut own = lock();
+    platform::write_image(image, &packed.data)?;
+    own.sequence = platform::sequence();
+    own.image = Some(packed.print);
+    own.picture = true;
+    Ok(())
 }
 
 /// Copy plain text.
@@ -50,18 +73,11 @@ pub fn send_paste() -> anyhow::Result<()> {
     platform::send_paste()
 }
 
-fn put_image(image: &RgbaImage) -> anyhow::Result<()> {
-    let mut own = lock();
-    platform::write_image(image)?;
-    own.sequence = platform::sequence();
-    own.image = Some(fingerprint(image));
-    Ok(())
-}
-
 fn put_text(text: &str) -> anyhow::Result<()> {
     let mut own = lock();
     platform::write_text(text)?;
     own.sequence = platform::sequence();
+    own.picture = false;
     Ok(())
 }
 
@@ -70,12 +86,19 @@ fn put_files(files: &[PathBuf]) -> anyhow::Result<()> {
     let mut own = lock();
     platform::write_files(files)?;
     own.sequence = platform::sequence();
+    own.picture = false;
     Ok(())
 }
 
 /// A number that changes whenever the clipboard does.
 pub(crate) fn sequence() -> u32 {
     platform::sequence()
+}
+
+/// True while the clipboard holds a single picture Captus put there.
+pub(crate) fn holds_own_image() -> bool {
+    let own = lock();
+    own.picture && own.sequence == platform::sequence()
 }
 
 /// An image another app copied since `seen`, if there is one. Updates `seen`.
@@ -208,7 +231,14 @@ mod platform {
         is_terminal_class(&String::from_utf16_lossy(&class[..len.max(0) as usize]))
     }
 
-    pub fn write_image(image: &RgbaImage) -> anyhow::Result<()> {
+    /// Nothing to prepare: the pixels go on the clipboard as they are.
+    pub type Packed = ();
+
+    pub fn pack(_image: &RgbaImage) -> anyhow::Result<Packed> {
+        Ok(())
+    }
+
+    pub fn write_image(image: &RgbaImage, _packed: &Packed) -> anyhow::Result<()> {
         let mut board = arboard::Clipboard::new()?;
         arboard::SetExtWindows::exclude_from_cloud(board.set()).image(arboard::ImageData {
             width: image.width() as usize,
@@ -383,7 +413,7 @@ mod tests {
         let mut image = RgbaImage::new(3, 2);
         image.put_pixel(1, 1, image::Rgba([200, 30, 10, 255]));
         let before = sequence();
-        put_image(&image).unwrap();
+        write_packed(&image, &pack(&image).unwrap()).unwrap();
         assert_ne!(sequence(), before);
         let read = arboard::Clipboard::new().unwrap().get_image().unwrap();
         assert_eq!((read.width, read.height), (3, 2));

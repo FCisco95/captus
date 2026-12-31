@@ -38,7 +38,6 @@ async function showView() {
   const config = await configGet();
   pill.classList.toggle("mini", (config.paste as Paste).pill === "mini");
 }
-let latest = 0;
 let noticeTimer: number | undefined;
 
 function showCount() {
@@ -75,11 +74,17 @@ function createItem(id: number): HTMLLIElement {
   return li;
 }
 
-// The editor can change a shot and keep its id, so every thumbnail is fetched again on each change.
-// The Rust side sends a small one.
-async function loadThumb(id: number, li: HTMLLIElement, generation: number) {
-  const bytes = await invoke<ArrayBuffer>("pill_thumb", { id });
-  if (generation !== latest) return;
+// The editor or a note can change a shot and keep its id: `version` tells. Thumbnails of the other
+// shots stay, or a long queue would shrink every full picture again after each capture.
+async function loadThumb(id: number, li: HTMLLIElement, version: string) {
+  if (li.dataset.version === version) return;
+  li.dataset.version = version;
+  const bytes = await invoke<ArrayBuffer>("pill_thumb", { id }).catch(() => null);
+  if (li.dataset.version !== version || items.get(id) !== li) return;
+  if (!bytes) {
+    delete li.dataset.version; // the next change tries again
+    return;
+  }
   const img = li.querySelector("img")!;
   const old = img.src;
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
@@ -87,7 +92,6 @@ async function loadThumb(id: number, li: HTMLLIElement, generation: number) {
 }
 
 function render(shots: ShotMeta[]) {
-  const generation = ++latest;
   const ids = new Set(shots.map((s) => s.id));
   for (const [id, li] of items) {
     if (ids.has(id)) continue;
@@ -98,18 +102,19 @@ function render(shots: ShotMeta[]) {
   }
 
   let added = false;
-  for (const shot of shots) {
+  for (const [at, shot] of shots.entries()) {
     let li = items.get(shot.id);
     if (!li) {
       li = createItem(shot.id);
       items.set(shot.id, li);
-      list.append(li);
       added = true;
     }
+    // Shots that were brought back go in front of the others.
+    if (list.children[at] !== li) list.insertBefore(li, list.children[at] ?? null);
     li.title = shot.note || `${shot.width} x ${shot.height}, click to edit`;
     li.classList.toggle("noted", shot.note !== "");
     // A shot removed in the meantime has no thumbnail to show.
-    loadThumb(shot.id, li, generation).catch(() => {});
+    void loadThumb(shot.id, li, String(shot.version));
   }
 
   showCount();

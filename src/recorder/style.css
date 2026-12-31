@@ -68,6 +68,8 @@ body {
 }
 
 .bar[data-state="failed"] .text {
+  /* A file path has no spaces to break at. */
+  overflow-wrap: anywhere;
   white-space: normal;
   max-height: 100%;
   font-size: var(--text-xs);

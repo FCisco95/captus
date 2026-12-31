@@ -6,8 +6,8 @@ use crate::config::{PasteMode, PillView};
 use crate::core::{Origin, Shot};
 use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(windows)]
@@ -51,14 +51,15 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
             show_or_hide(&app);
         });
         let app = handle.clone();
-        std::thread::spawn(move || auto_copy(&app));
+        // The editor's Done copies its one picture: the whole queue takes that place again.
+        std::thread::spawn(move || auto_copy(&app, crate::clipboard::holds_own_image()));
     });
     let handle = app.clone();
     app.listen_any("config-changed", move |_| {
         let app = handle.clone();
         let _ = handle.run_on_main_thread(move || show_or_hide(&app));
         let app = handle.clone();
-        std::thread::spawn(move || auto_copy(&app));
+        std::thread::spawn(move || auto_copy(&app, false));
     });
     watch(app.clone());
     Ok(())
@@ -73,16 +74,28 @@ pub fn paste_all(app: &AppHandle) -> anyhow::Result<()> {
 
 /// Empty the queue and wipe any temp files.
 pub fn clear(app: &AppHandle) {
-    wipe_temp();
     crate::core::store(app).clear();
+    // The files behind the last copy go, so the same shots brought back are copied again.
+    lock(&AUTO).shots.clear();
+    if files_left(None) {
+        // Pasted a moment ago: the app that got them may still be reading.
+        std::thread::spawn(|| {
+            std::thread::sleep(READ_FILES + Duration::from_secs(1));
+            sweep_files();
+        });
+    }
     crate::core::changed(app);
 }
 
 /// The last pasted or cleared shots return to the queue, ready to paste again.
 pub fn bring_back(app: &AppHandle) {
-    if crate::core::store(app).bring_back() > 0 {
-        crate::core::changed(app);
-    }
+    let app = app.clone();
+    // Unpacking many shots takes a while, and the menu calls this on the main thread.
+    std::thread::spawn(move || {
+        if crate::core::store(&app).bring_back() > 0 {
+            crate::core::changed(&app);
+        }
+    });
 }
 
 #[tauri::command]
@@ -164,45 +177,154 @@ fn put_back(app: &AppHandle) {
             }
         }
         WAITING.store(false, Ordering::SeqCst);
-        auto_copy(&app);
+        auto_copy(&app, true);
     });
 }
 
-/// The clipboard state after the last automatic copy, and the shots that copy held.
-static AUTO: Mutex<(u32, Vec<u64>)> = Mutex::new((0, Vec::new()));
+/// One picture of one shot. A note or an edit gives the shot another picture. The weak link keeps
+/// no pixels alive.
+#[derive(Clone)]
+struct Key {
+    id: u64,
+    image: Weak<RgbaImage>,
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.image.ptr_eq(&other.image)
+    }
+}
+
+fn keys(shots: &[Shot]) -> Vec<Key> {
+    shots.iter().map(|s| Key { id: s.id, image: Arc::downgrade(&s.image) }).collect()
+}
+
+/// The queue as Captus last put it on the clipboard, and the clipboard state after that.
+struct Copied {
+    sequence: u32,
+    shots: Vec<Key>,
+    mode: PasteMode,
+}
+
+static AUTO: Mutex<Copied> = Mutex::new(Copied { sequence: 0, shots: Vec::new(), mode: PasteMode::Files });
+/// Held while the queue goes to the clipboard, and for the whole of a paste by Captus, so no copy
+/// slips in between filling the clipboard and pressing the keys.
+static BOARD: Mutex<()> = Mutex::new(());
+
+fn lock<T>(what: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    what.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the queue has to go on the clipboard. When something else is there now, such as text
+/// the user copied, only a new or changed shot may take its place: not a removed one or a setting.
+fn needs_copy(last: &Copied, queue: &[Key], mode: PasteMode, now: u32, put_back: bool) -> bool {
+    if queue.is_empty() {
+        return false;
+    }
+    let ours = last.sequence == now;
+    if ours || put_back {
+        return !(ours && last.shots == queue && last.mode == mode);
+    }
+    queue.iter().any(|key| !last.shots.contains(key))
+}
+
+/// An app reads the clipboard a moment after the paste keys. Until then it must not change.
+const READ_CLIPBOARD: Duration = Duration::from_millis(600);
+static LAST_PASTE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn still_reading() -> Option<Duration> {
+    lock(&LAST_PASTE).and_then(|at| READ_CLIPBOARD.checked_sub(at.elapsed())).filter(|left| !left.is_zero())
+}
+
+/// The shots as they go on the clipboard, made before the clipboard is touched.
+enum Ready {
+    One(Arc<RgbaImage>, crate::clipboard::Packed),
+    Files(PathBuf, Vec<PathBuf>),
+}
+
+impl Ready {
+    fn new(shots: &[Shot], mode: PasteMode) -> anyhow::Result<Self> {
+        Ok(match (shots, mode) {
+            ([one], _) => Self::one(one.image.clone())?,
+            (_, PasteMode::Stitched) => Self::one(Arc::new(stitch(shots)))?,
+            _ => Self::files(shots)?,
+        })
+    }
+
+    fn one(image: Arc<RgbaImage>) -> anyhow::Result<Self> {
+        let packed = crate::clipboard::pack(&image)?;
+        Ok(Self::One(image, packed))
+    }
+
+    fn files(shots: &[Shot]) -> anyhow::Result<Self> {
+        let (dir, files) = new_files(shots)?;
+        Ok(Self::Files(dir, files))
+    }
+
+    fn write(&self, app: &AppHandle) -> anyhow::Result<()> {
+        match self {
+            Self::One(image, packed) => {
+                crate::clipboard::write_packed(image, packed)?;
+                files_left(None);
+            }
+            Self::Files(dir, files) => {
+                crate::clipboard::write_files(app, files)?;
+                files_left(Some(dir));
+            }
+        }
+        Ok(())
+    }
+
+    fn discard(self) {
+        if let Self::Files(dir, _) = self {
+            lock(&FILES).retain(|f| f.dir != dir);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
 
 /// With "queue on normal paste" on: keep the whole queue on the clipboard, so the user's own
 /// paste gives every shot. Runs after each change to the queue, one at a time and in order.
-fn auto_copy(app: &AppHandle) {
+/// `put_back`: the queue was there until a program borrowed the clipboard.
+fn auto_copy(app: &AppHandle, put_back: bool) {
     static COPYING: Mutex<()> = Mutex::new(());
-    let settings = crate::config::get(app).paste;
-    if !settings.auto_queue {
-        return;
-    }
-    let _copying = COPYING.lock().unwrap_or_else(|e| e.into_inner());
-    let shots = crate::core::store(app).all();
-    let mut auto = AUTO.lock().unwrap_or_else(|e| e.into_inner());
-    let ids: Vec<u64> = shots.iter().map(|s| s.id).collect();
-    if shots.is_empty() || auto.1 == ids && auto.0 == crate::clipboard::sequence() {
-        if shots.is_empty() {
-            auto.1.clear();
+    let _copying = lock(&COPYING);
+    loop {
+        let settings = crate::config::get(app).paste;
+        let shots = crate::core::store(app).all();
+        if !settings.auto_queue || shots.is_empty() {
+            lock(&AUTO).shots.clear();
+            return;
+        }
+        let queue = keys(&shots);
+        if !needs_copy(&lock(&AUTO), &queue, settings.mode, crate::clipboard::sequence(), put_back) {
+            return;
+        }
+        // Many shots take a while, so no lock that a paste needs is held here.
+        let ready = Ready::new(&shots, settings.mode);
+        if let Some(left) = still_reading() {
+            std::thread::sleep(left);
+        }
+        let board = lock(&BOARD);
+        // A shot was added or pasted in the meantime, or the user copied something: look again.
+        let same = keys(&crate::core::store(app).all()) == queue
+            && still_reading().is_none()
+            && needs_copy(&lock(&AUTO), &queue, settings.mode, crate::clipboard::sequence(), put_back);
+        if !same {
+            drop(board);
+            if let Ok(ready) = ready {
+                ready.discard();
+            }
+            continue;
+        }
+        match ready.and_then(|ready| ready.write(app).inspect_err(|_| ready.discard())) {
+            Ok(()) => *lock(&AUTO) = Copied { sequence: crate::clipboard::sequence(), shots: queue, mode: settings.mode },
+            Err(e) => {
+                log::warn!("queue not copied: {e:#}");
+                notice(app, &format!("Not copied: {e:#}"));
+            }
         }
         return;
-    }
-    let copied = match (shots.as_slice(), settings.mode) {
-        ([one], _) => crate::clipboard::write_image(app, &one.image),
-        (_, PasteMode::Stitched) => crate::clipboard::write_image(app, &stitch(&shots)),
-        _ => {
-            wipe_temp();
-            write_temp(&temp_dir(), &shots).and_then(|files| crate::clipboard::write_files(app, &files))
-        }
-    };
-    match copied {
-        Ok(()) => *auto = (crate::clipboard::sequence(), ids),
-        Err(e) => {
-            log::warn!("queue not copied: {e:#}");
-            notice(app, &format!("Not copied: {e:#}"));
-        }
     }
 }
 
@@ -215,34 +337,42 @@ pub fn user_pasted(app: &AppHandle, by_program: bool) {
     if !crate::config::get(app).paste.auto_queue {
         return;
     }
-    let ids = {
-        let mut auto = AUTO.lock().unwrap_or_else(|e| e.into_inner());
-        if auto.1.is_empty() {
+    // Whatever was pasted, such as dictated text: a queue copied in the next moment would arrive in
+    // its place.
+    *lock(&LAST_PASTE) = Some(Instant::now());
+    let queue = {
+        let auto = lock(&AUTO);
+        if auto.shots.is_empty() {
             return;
         }
-        let now = crate::clipboard::sequence();
-        if auto.0 != now {
-            let queue = auto.0;
-            drop(auto);
-            let seen = *SEEN.lock().unwrap_or_else(|e| e.into_inner());
-            if by_program && just_replaced(seen, now, queue) {
-                put_back(app);
-            }
-            return;
-        }
-        // Into a window of Captus, such as a note: the shots are still to be pasted.
-        if app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false)) {
-            return;
-        }
-        std::mem::take(&mut auto.1)
+        auto.sequence
     };
-    let app = app.clone();
-    std::thread::spawn(move || {
-        // The app being pasted into reads the clipboard after this key press.
-        std::thread::sleep(Duration::from_millis(1500));
-        crate::core::store(&app).retire(&ids);
-        crate::core::changed(&app);
-    });
+    let now = crate::clipboard::sequence();
+    if queue != now {
+        let seen = *lock(&SEEN);
+        if by_program && just_replaced(seen, now, queue) {
+            put_back(app);
+        }
+        return;
+    }
+    // Into a window of Captus, such as a note: the shots are still to be pasted. No lock is held
+    // here, because this question goes to the main thread.
+    if app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false)) {
+        return;
+    }
+    // The app being pasted into reads the clipboard and the files after this key press.
+    files_pasted();
+    *lock(&LAST_PASTE) = Some(Instant::now());
+    let ids: Vec<u64> = {
+        let mut auto = lock(&AUTO);
+        if auto.sequence != queue {
+            return;
+        }
+        auto.shots.drain(..).map(|key| key.id).collect()
+    };
+    // At once, so a shot taken right after starts a new batch and "Bring back" finds these.
+    crate::core::store(app).retire(&ids);
+    crate::core::changed(app);
 }
 
 /// Run one paste (or copy) on its own thread. A second request while one is running is dropped.
@@ -271,43 +401,63 @@ fn start(app: &AppHandle, send_keys: bool) {
 
 /// False when the queue was empty, so nothing happened.
 fn paste(app: &AppHandle, send_keys: bool) -> anyhow::Result<bool> {
-    let shots = crate::core::store(app).all();
-    if shots.is_empty() {
+    if crate::core::store(app).is_empty() {
         return Ok(false);
     }
     let settings = crate::config::get(app).paste;
     // Before anything looks at which app is in front.
     native::give_focus_back();
-    wipe_temp();
+    if let Some(left) = still_reading() {
+        std::thread::sleep(left);
+    }
+    let _board = lock(&BOARD);
+    // Only now: a paste by hand just before this one has taken its shots by this time.
+    let shots = crate::core::store(app).all();
+    if shots.is_empty() {
+        return Ok(false);
+    }
 
-    match settings.mode {
-        PasteMode::Stitched => {
-            crate::clipboard::write_image(app, &stitch(&shots))?;
-            if send_keys {
-                crate::clipboard::send_paste()?;
+    if settings.mode == PasteMode::Sequence && send_keys {
+        for (i, shot) in shots.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(settings.sequence_delay_ms));
             }
-        }
-        PasteMode::Sequence if send_keys => {
-            for (i, shot) in shots.iter().enumerate() {
-                if i > 0 {
-                    std::thread::sleep(Duration::from_millis(settings.sequence_delay_ms));
+            let sent = crate::clipboard::write_image(app, &shot.image).and_then(|()| crate::clipboard::send_paste());
+            if let Err(e) = sent {
+                // The ones before it did arrive: the next try must not paste them again.
+                if i > 0 && settings.clear_after {
+                    *lock(&LAST_PASTE) = Some(Instant::now());
+                    crate::core::store(app).retire(&shots[..i].iter().map(|s| s.id).collect::<Vec<_>>());
+                    crate::core::changed(app);
                 }
-                crate::clipboard::write_image(app, &shot.image)?;
-                crate::clipboard::send_paste()?;
+                return Err(e);
             }
         }
-        // Files. Also Sequence when only copying: one paste by hand has to carry them all.
-        _ => {
-            let files = write_temp(&temp_dir(), &shots)?;
-            crate::clipboard::write_files(app, &files)?;
-            if send_keys {
-                crate::clipboard::send_paste()?;
-            }
+    } else {
+        let ready = match settings.mode {
+            PasteMode::Stitched => Ready::one(Arc::new(stitch(&shots)))?,
+            // Files. Also Sequence when only copying: one paste by hand has to carry them all.
+            _ => Ready::files(&shots)?,
+        };
+        if let Err(e) = ready.write(app) {
+            ready.discard();
+            return Err(e);
         }
+        // So a paste by hand of this copy empties the queue like any other.
+        *lock(&AUTO) =
+            Copied { sequence: crate::clipboard::sequence(), shots: keys(&shots), mode: settings.mode };
+        if send_keys {
+            crate::clipboard::send_paste()?;
+        }
+    }
+    if send_keys {
+        files_pasted();
+        *lock(&LAST_PASTE) = Some(Instant::now());
     }
 
     // Only what was pasted: a shot taken while pasting stays. Copying alone removes nothing.
     if send_keys && settings.clear_after {
+        lock(&AUTO).shots.clear();
         crate::core::store(app).retire(&shots.iter().map(|s| s.id).collect::<Vec<_>>());
         crate::core::changed(app);
     }
@@ -318,13 +468,80 @@ fn notice(app: &AppHandle, text: &str) {
     let _ = app.emit_to(PILL, "pill-notice", text);
 }
 
-/// Where pasted files live until the next paste, a clear, or exit.
-fn temp_dir() -> PathBuf {
-    std::env::temp_dir().join("captus-paste")
+/// How long pasted files stay when the clipboard moves on. A terminal gets paths, and the program
+/// in it may open them only when the message is sent.
+const READ_FILES: Duration = Duration::from_secs(120);
+
+/// The files of one copy, in a folder of their own: a path never shows another picture later.
+struct Files {
+    dir: PathBuf,
+    shots: Vec<(Key, PathBuf)>,
+    state: FilesState,
+    pasted: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FilesState {
+    Making,
+    OnClipboard,
+    Left,
+}
+
+static FILES: Mutex<Vec<Files>> = Mutex::new(Vec::new());
+
+fn new_files(shots: &[Shot]) -> anyhow::Result<(PathBuf, Vec<PathBuf>)> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let dir = temp_dir().join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+    let made: Vec<(Key, PathBuf)> = lock(&FILES).iter().flat_map(|f| f.shots.iter().cloned()).collect();
+    let files = write_temp(&dir, shots, &made).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&dir);
+    })?;
+    let shots = keys(shots).into_iter().zip(files.iter().cloned()).collect();
+    lock(&FILES).push(Files { dir: dir.clone(), shots, state: FilesState::Making, pasted: None });
+    Ok((dir, files))
+}
+
+/// The clipboard holds the files in `now`, or none. Earlier ones go, unless an app may still be
+/// reading them. True when some of those are left.
+fn files_left(now: Option<&Path>) -> bool {
+    for files in lock(&FILES).iter_mut() {
+        if now == Some(files.dir.as_path()) {
+            files.state = FilesState::OnClipboard;
+        } else if files.state == FilesState::OnClipboard {
+            files.state = FilesState::Left;
+        }
+    }
+    sweep_files()
+}
+
+fn files_pasted() {
+    for files in lock(&FILES).iter_mut().filter(|f| f.state == FilesState::OnClipboard) {
+        files.pasted = Some(Instant::now());
+    }
+}
+
+fn sweep_files() -> bool {
+    let mut left = false;
+    lock(&FILES).retain(|files| {
+        let reading = files.pasted.is_some_and(|at| at.elapsed() < READ_FILES);
+        let stay = files.state != FilesState::Left || reading;
+        left |= stay && files.state == FilesState::Left;
+        if !stay {
+            let _ = std::fs::remove_dir_all(&files.dir);
+        }
+        stay
+    });
+    left
+}
+
+/// Where the files to paste live until the clipboard holds something newer, a clear, or exit.
+fn temp_dir() -> PathBuf {
+    // Tests must not touch the files of a Captus that is running.
+    std::env::temp_dir().join(if cfg!(test) { "captus-paste-test" } else { "captus-paste" })
+}
+
+/// Everything, at start and exit.
 fn wipe_temp() {
-    // A file another app still holds open stays until the next wipe.
     let _ = std::fs::remove_dir_all(temp_dir());
 }
 
@@ -334,7 +551,8 @@ fn file_name(index: usize, count: usize) -> String {
     format!("{:0digits$}.png", index + 1)
 }
 
-fn write_temp(dir: &Path, shots: &[Shot]) -> anyhow::Result<Vec<PathBuf>> {
+/// `made`: files of earlier copies. The same picture is linked, not packed again.
+fn write_temp(dir: &Path, shots: &[Shot], made: &[(Key, PathBuf)]) -> anyhow::Result<Vec<PathBuf>> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     // The Windows temp folder is already private to the user.
@@ -346,7 +564,11 @@ fn write_temp(dir: &Path, shots: &[Shot]) -> anyhow::Result<Vec<PathBuf>> {
         .enumerate()
         .map(|(i, shot)| {
             let path = dir.join(file_name(i, shots.len()));
-            std::fs::write(&path, crate::core::png_bytes(&shot.image)?)?;
+            let image = Arc::downgrade(&shot.image);
+            let earlier = made.iter().find(|(key, _)| key.image.ptr_eq(&image));
+            if !earlier.is_some_and(|(_, file)| std::fs::hard_link(file, &path).is_ok()) {
+                std::fs::write(&path, crate::core::png_bytes(&shot.image)?)?;
+            }
             Ok(path)
         })
         .collect()
@@ -666,7 +888,7 @@ mod tests {
 
     fn shot(width: u32, height: u32, grey: u8) -> Shot {
         let image = RgbaImage::from_pixel(width, height, Rgba([grey, grey, grey, 255]));
-        Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region, note: String::new(), plain: None }
+        Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region, note: String::new(), plain: None, version: 1 }
     }
 
     #[test]
@@ -681,6 +903,51 @@ mod tests {
         assert!(!just_replaced(seen(copied, queue, 5000), dictated, queue), "dictated after copying text");
         assert!(!just_replaced(seen(dictated, copied, 200), dictated, queue), "and noticed already");
         assert!(!just_replaced(None, dictated, queue));
+    }
+
+    #[test]
+    fn copied_text_gives_way_only_to_a_new_or_changed_shot() {
+        let files = PasteMode::Files;
+        let (a, b) = (shot(1, 1, 1), Shot { id: 2, ..shot(1, 1, 2) });
+        let edited = Shot { image: Arc::new(RgbaImage::new(1, 1)), ..a.clone() };
+        let both = keys(&[a.clone(), b.clone()]);
+        let last = Copied { sequence: 5, shots: both.clone(), mode: files };
+        // The queue is still on the clipboard.
+        assert!(!needs_copy(&last, &both, files, 5, false));
+        assert!(needs_copy(&last, &keys(&[a.clone()]), files, 5, false), "one removed");
+        assert!(needs_copy(&last, &both, PasteMode::Stitched, 5, false), "another way of pasting");
+        // The user copied something else.
+        assert!(!needs_copy(&last, &both, files, 6, false), "nothing new, such as another setting");
+        assert!(!needs_copy(&last, &keys(&[b.clone()]), files, 6, false), "one removed");
+        assert!(needs_copy(&last, &keys(&[edited, b.clone()]), files, 6, false), "a note or an edit");
+        assert!(needs_copy(&last, &keys(&[a, b, Shot { id: 3, ..shot(1, 1, 3) }]), files, 6, false), "a new shot");
+        // A program borrowed the clipboard.
+        assert!(needs_copy(&last, &both, files, 6, true));
+        assert!(!needs_copy(&last, &[], files, 6, true));
+    }
+
+    #[test]
+    fn pasted_files_outlive_the_next_copy_and_others_do_not() {
+        let shots = [shot(2, 2, 10), Shot { id: 2, ..shot(3, 3, 20) }];
+        let (first, _) = new_files(&shots).unwrap();
+        assert!(!files_left(Some(&first)));
+        files_pasted();
+        let (second, files) = new_files(&shots).unwrap();
+        assert_ne!(first, second);
+        assert!(files_left(Some(&second)), "the pasted ones may still be read");
+        assert!(first.join("01.png").exists());
+        let (third, _) = new_files(&shots).unwrap();
+        files_left(Some(&third));
+        assert!(!files[0].exists(), "never pasted");
+        // Linked from the earlier copy, and whole after that one is gone.
+        assert_eq!(image::open(third.join("02.png")).unwrap().to_rgba8(), *shots[1].image);
+        files_left(None);
+        assert!(!third.exists());
+        for files in lock(&FILES).iter_mut() {
+            files.pasted = None;
+        }
+        assert!(!sweep_files());
+        assert!(!first.exists());
     }
 
     #[test]
@@ -710,7 +977,7 @@ mod tests {
     #[test]
     fn temp_files_hold_the_shots_in_order() {
         let dir = std::env::temp_dir().join(format!("captus-test-{}", std::process::id()));
-        let files = write_temp(&dir, &[shot(2, 2, 10), shot(3, 3, 20)]).unwrap();
+        let files = write_temp(&dir, &[shot(2, 2, 10), shot(3, 3, 20)], &[]).unwrap();
         assert_eq!(files, [dir.join("01.png"), dir.join("02.png")]);
         assert_eq!(image::open(&files[1]).unwrap().to_rgba8(), *shot(3, 3, 20).image);
         std::fs::remove_dir_all(dir).unwrap();

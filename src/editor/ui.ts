@@ -69,6 +69,7 @@ export function buildShell(root: HTMLElement) {
       <div class="group">
         ${button('data-action="zoom"', keys("Fit or full size (Ctrl+0, Ctrl+1)"), "100%", "label zoom")}
         ${button('data-action="ocr"', "Copy the text in this screenshot", "Copy text", "label")}
+        ${button('data-action="secrets"', "Hide secrets: cover keys, passwords, emails and card numbers (S)", svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3M9 15.5h6"/>'))}
         ${button('data-action="copy"', keys("Copy image (Ctrl+C)"), svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5V4H5a1 1 0 0 0-1 1v10h1"/>'))}
         ${button('data-action="export"', keys("Save as file (Ctrl+S)"), svg('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>'))}
         ${button('data-action="done"', "Save to the queue and close (Enter)", "Done", "label primary")}
@@ -98,7 +99,7 @@ export function note(message: string, isError = false) {
   el.classList.toggle("error", isError);
   el.hidden = false;
   clearTimeout(noteTimer);
-  noteTimer = window.setTimeout(() => (el.hidden = true), isError ? 7000 : 2500);
+  noteTimer = window.setTimeout(() => (el.hidden = true), isError ? 7000 : Math.max(2500, message.length * 60));
 }
 
 export interface Choice {

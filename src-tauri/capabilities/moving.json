@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "moving",
+  "description": "The recorder bar is dragged by its own surface.",
+  "windows": ["recorder"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

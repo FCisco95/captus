@@ -36,28 +36,55 @@ pub fn start(app: &AppHandle, rect: Rect) -> anyhow::Result<()> {
         return Ok(());
     }
     STOP.store(false, Ordering::SeqCst);
+    // Also when the capture crashes: while it runs, Esc belongs to Captus in every app.
+    struct Free;
+    impl Drop for Free {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
     let app = app.clone();
     std::thread::spawn(move || {
+        let _free = Free;
         match run(rect) {
-            Ok(image) => {
+            Ok((image, problem)) => {
                 let parts = if crate::config::get(&app).capture.split_tall { pieces(&image) } else { vec![image] };
                 for part in parts {
                     crate::core::deliver(&app, part, Origin::Region);
                 }
+                // The picture looks finished, so say that the rest of the page is missing.
+                if let Some(e) = problem {
+                    log::warn!("the scrolling capture ended early: {e:#}");
+                    crate::recording::notice(
+                        &app,
+                        Some(rect),
+                        format!("The scrolling capture ended early. The part before that was kept. {e:#}"),
+                    );
+                }
             }
-            Err(e) => log::warn!("scrolling capture failed: {e:#}"),
+            Err(e) => {
+                log::warn!("scrolling capture failed: {e:#}");
+                crate::recording::notice(&app, Some(rect), format!("Scrolling capture failed: {e:#}"));
+            }
         }
-        RUNNING.store(false, Ordering::SeqCst);
     });
     Ok(())
 }
 
-fn run(rect: Rect) -> anyhow::Result<RgbaImage> {
+/// The picture, and what ended it too early, if anything did.
+fn run(rect: Rect) -> anyhow::Result<(RgbaImage, Option<anyhow::Error>)> {
     anyhow::ensure!(rect.width >= 80 && rect.height >= 120, "the area is too small to scroll");
     native::point_at(rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2)?;
     std::thread::sleep(Duration::from_millis(150));
     let (first, _) = settle(rect)?;
     let mut stitcher = Stitcher::new(first);
+    // A screen that goes away halfway ends the capture; what was captured so far is kept.
+    let problem = follow(rect, &mut stitcher).err();
+    Ok((stitcher.finish(), problem))
+}
+
+/// Turn the wheel and add what comes by, until the page ends or the user presses Esc.
+fn follow(rect: Rect, stitcher: &mut Stitcher) -> anyhow::Result<()> {
     let started = Instant::now();
     let (mut notches, mut idle, mut lost) = (1i32, 0u32, 0u32);
     while !STOP.load(Ordering::SeqCst) && stitcher.height() < MAX_HEIGHT && started.elapsed() < MAX_TIME {
@@ -99,7 +126,7 @@ fn run(rect: Rect) -> anyhow::Result<RgbaImage> {
             }
         }
     }
-    Ok(stitcher.finish())
+    Ok(())
 }
 
 const POLL: Duration = Duration::from_millis(40);

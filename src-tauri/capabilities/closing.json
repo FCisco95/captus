@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "closing",
+  "description": "The editor and the note put their own window away.",
+  "windows": ["editor", "note"],
+  "permissions": ["core:window:allow-hide", "core:window:allow-is-visible"]
+}

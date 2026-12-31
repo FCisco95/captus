@@ -7,7 +7,7 @@ Ideas come from ShareX, Shottr and CleanShot. No code does: ShareX is GPL-3.0, s
 ## Hard rules
 
 1. No network code (the socket file of `agent.rs` stays on this computer). No uploads, no telemetry, no update checks yet. Screenshots can hold confidential client screens.
-2. Shots live in memory (`core::Store`), also the batch that left the queue last, for "Bring back last shots". A save folder is the user's choice. Temp files are allowed only for pasting, recording and the `captus` command, in a private folder under the system temp dir, and are wiped on paste, clear and exit.
+2. Shots live in memory (`core::Store`), also the batch that left the queue last, for "Bring back last shots". A save folder is the user's choice. Temp files are allowed only for pasting, recording and the `captus` command, in a private folder under the system temp dir, and are wiped when the clipboard moves on, on clear and on exit. Files that were just pasted stay at least two minutes, because the receiving app may still read them.
 3. Never log image content, clipboard content or recognised text.
 4. Every finished capture goes through `core::deliver`. Nothing else adds capture results to the queue.
 5. Rust does capture, clipboard, shortcuts and files. A webview only draws: selection over a frozen image, the editor canvas, small panels.
@@ -62,6 +62,7 @@ These functions already exist as stubs. Keep the signatures; fill in the bodies.
 | `editor::open(app, shot_id)` | editor | core, queue pill, shell |
 | `recording::toggle(app)`, `start(app, rect)`, `stop(app)`, `is_recording(app)` | recording | shell, overlay |
 | `ocr::recognize(&image) -> String` | recording | overlay, editor |
+| `recording::notice(app, near, message)`: show a failure in the recorder bar | recording | overlay, scroll |
 | `config::get(app)`, `config::set(app, config)` | shell | everyone |
 | `tray::open_settings(app)` | shell | lib |
 | `hotkeys::apply(app, &config)` | shell | config |
@@ -71,6 +72,12 @@ Events: `queue-changed` (payload `ShotMeta[]`), `config-changed` (payload the co
 A dictation app also pastes: it fills the clipboard, presses Cmd+V, and may lose the shots that were there. `queue::user_pasted` tells such a paste by the process that sent it and puts the queue back on the clipboard. On Windows the key hook ignores keys sent by programs.
 
 Old saved shots go to the Trash only if they carry the plain automatic name. "Captus kept ..." and renamed files stay. `agent.rs` leaves out windows on the user's list with `capture::grab_rect_without`; the user's own captures never do.
+
+"Hide secrets" in the editor: `editor_secrets` calls `ocr::find_secrets`, with the rules in `ocr/secrets.rs`. The page gets only boxes, never the text. Covered secrets are flat boxes, drawn above every blur.
+
+Settings: every save also writes `config.json.last`. A damaged file is kept as `config.json.bad` and repaired field by field; if the list of hidden apps was hurt, the `captus` command goes off.
+
+Window permissions are in `src-tauri/capabilities/`: `default` is events only, the others name single windows. A page that uses a new Tauri window call needs its permission there, or the call fails at run time. What the app keeps is in `docs/PRIVACY.md`; update it when that changes.
 
 Coordinates are always physical pixels of the virtual desktop (`capture::Rect`). Convert to logical pixels only at the window edge.
 

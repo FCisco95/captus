@@ -49,21 +49,24 @@ interface Status {
 const STATES: Record<Status["state"], string> = {
   off: "Off",
   active: "Active",
-  taken: "In use by another app",
-  duplicate: "Same as another shortcut",
-  invalid: "Not a valid shortcut",
-  needs_permission: "Mouse needs the Accessibility permission",
-  failed: "The system refused it",
+  taken: "in use by another app",
+  duplicate: "same as another action",
+  invalid: "not a valid shortcut",
+  needs_permission: "needs the Accessibility permission",
+  failed: "the system refused it",
 };
 
 const read = async () => (await configGet()) as unknown as Config;
 
 /** Each control adds how to show the current settings in itself. */
 const painters: ((config: Config) => void)[] = [];
-const statusCells = new Map<string, HTMLElement>();
+const statusCells = new Map<ShortcutName, HTMLElement>();
+const titles = new Map<ShortcutName, string>();
 const keyButtons = new Map<ShortcutName, HTMLButtonElement>();
 const mouseButtons = new Map<ShortcutName, HTMLButtonElement>();
 let recording: ShortcutName | null = null;
+/** Which of the two fields was clicked: Delete clears that one. */
+let recordingMouse = false;
 let recordingHint = 0;
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -78,12 +81,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 const message = el("div", { className: "toast", role: "status" });
 let messageTimer = 0;
-function say(text: string, error = false) {
+function say(text: string, error = false, ms = error ? 6000 : 1200) {
   message.textContent = text;
   message.classList.toggle("error", error);
   message.classList.add("shown");
   clearTimeout(messageTimer);
-  messageTimer = window.setTimeout(() => message.classList.remove("shown"), error ? 6000 : 1200);
+  messageTimer = window.setTimeout(() => message.classList.remove("shown"), ms);
 }
 
 /** What the user allowed on a Mac. Null on Windows, which has nothing to ask for. */
@@ -104,10 +107,22 @@ async function refresh() {
   void refreshGranted();
   const [config, status] = await Promise.all([read(), invoke<Status[]>("hotkey_status")]);
   painters.forEach((paint) => paint(config));
-  for (const { name, state } of status) {
-    const cell = statusCells.get(name);
-    if (!cell) continue;
-    cell.textContent = STATES[state];
+  const states = new Map(status.map((s) => [s.name, s.state]));
+  const works = (state: Status["state"]) => state === "off" || state === "active";
+  for (const [name, cell] of statusCells) {
+    const keys = states.get(name) ?? "off";
+    const mouse = states.get(mouseOf(name)) ?? "off";
+    // Each problem says which of the two fields it is about; one can work while the other does not.
+    const problems: string[] = [];
+    if (keys === "duplicate") {
+      const holder = [...titles.keys()].find(
+        (other) => other !== name && config.hotkeys[other] === config.hotkeys[name] && states.get(other) !== "duplicate",
+      );
+      problems.push(holder ? `Keys do nothing: “${titles.get(holder)}” has them` : `Keys: ${STATES[keys]}`);
+    } else if (!works(keys)) problems.push(`Keys: ${STATES[keys]}`);
+    if (!works(mouse)) problems.push(`Mouse: ${STATES[mouse]}`);
+    const state = !works(keys) ? keys : !works(mouse) ? mouse : keys === "active" ? keys : mouse;
+    cell.textContent = problems.join(". ") || STATES[state];
     cell.className = `state ${state}`;
   }
 }
@@ -145,12 +160,13 @@ async function stopRecording(change?: (config: Config) => void) {
   await refresh();
 }
 
-async function startRecording(name: ShortcutName) {
+async function startRecording(name: ShortcutName, onMouse: boolean) {
   await stopRecording();
   // Without this the current shortcuts and the side-button hook would swallow the input
   // before the window sees it.
   await invoke("hotkeys_pause");
   recording = name;
+  recordingMouse = onMouse;
   const keys = keyButtons.get(name)!;
   keys.textContent = "Press keys or mouse";
   keys.classList.add("recording");
@@ -173,6 +189,10 @@ function onKey(event: KeyboardEvent) {
   if (event.type === "keyup" && event.code !== "PrintScreen") return;
   const bare = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
   if (bare && event.key === "Escape") return void stopRecording();
+  if (bare && (event.key === "Backspace" || event.key === "Delete")) {
+    const field = recordingMouse ? mouseOf(name) : name;
+    return void stopRecording((c) => (c.hotkeys[field] = ""));
+  }
   const result = record(event);
   if (!result) return;
   if ("problem" in result) return say(result.problem, true);
@@ -185,12 +205,17 @@ const sideButton = (event: MouseEvent) => (event.button === 3 ? "X1" : event.but
 function takeButton(button: string) {
   const name = recording;
   if (!name) return;
+  let from = "";
   void stopRecording((c) => {
     // One button does one thing: taking it here frees it everywhere else.
     for (const other of keyButtons.keys()) {
-      if (c.hotkeys[mouseOf(other)] === button) c.hotkeys[mouseOf(other)] = "";
+      if (other === name || c.hotkeys[mouseOf(other)] !== button) continue;
+      c.hotkeys[mouseOf(other)] = "";
+      from = titles.get(other) ?? "";
     }
     c.hotkeys[mouseOf(name)] = button;
+  }).then(() => {
+    if (from) say(`Saved. ${mouseLabel(button)} no longer does “${from}”`, false, 6000);
   });
 }
 
@@ -242,8 +267,8 @@ function row(title: string, hint: string | Node, controls: Node[], forId = "", k
 function shortcutRow(name: ShortcutName, title: string) {
   const keys = el("button", { className: "btn keys", type: "button", title: "Click, then press keys or a mouse button" });
   const mouse = el("button", { className: "btn keys mouse", type: "button", title: "Click, then press a mouse side button" });
-  keys.addEventListener("click", () => void startRecording(name));
-  mouse.addEventListener("click", () => void startRecording(name));
+  keys.addEventListener("click", () => void startRecording(name, false));
+  mouse.addEventListener("click", () => void startRecording(name, true));
   const off = el(
     "button",
     { className: "btn btn-quiet turn-off", type: "button", title: "Turn off", ariaLabel: `Turn off ${title}` },
@@ -259,6 +284,7 @@ function shortcutRow(name: ShortcutName, title: string) {
   keyButtons.set(name, keys);
   mouseButtons.set(name, mouse);
   statusCells.set(name, state);
+  titles.set(name, title);
   painters.push((c) => {
     if (recording !== name) keys.textContent = label(c.hotkeys[name]);
     keys.classList.toggle("empty", !c.hotkeys[name]);
@@ -288,15 +314,37 @@ function field(
   input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
   get: (c: Config) => string,
   set: (c: Config, value: string) => void,
+  problem: (value: string) => string = () => "",
 ) {
   input.id = nextId();
-  input.addEventListener("change", () => {
+  let typing = 0;
+  let shown = "";
+  const commit = (finished: boolean) => {
+    clearTimeout(typing);
     const value = input.value.trim();
+    if (value === shown) return;
+    const wrong = problem(value);
+    if (wrong) return finished ? say(`Not saved: ${wrong}`, true) : undefined;
+    shown = value;
     void save((c) => set(c, value));
+  };
+  input.addEventListener("change", () => commit(true));
+  // Closing the window sends no "change", so a pause in the typing saves too.
+  input.addEventListener("input", () => {
+    clearTimeout(typing);
+    if (!(input instanceof HTMLSelectElement)) typing = window.setTimeout(() => commit(false), 800);
   });
   painters.push((c) => {
+    const value = get(c);
+    // What is really saved, so leaving the field tries again after a save that failed.
+    shown = value;
     // Do not overwrite what is being typed.
-    if (document.activeElement !== input) input.value = get(c);
+    if (document.activeElement === input && !(input instanceof HTMLSelectElement)) return;
+    // A value set by hand in the file, such as 25 frames, would leave the list blank.
+    if (input instanceof HTMLSelectElement && ![...input.options].some((o) => o.value === value)) {
+      input.add(new Option(value, value));
+    }
+    input.value = value;
   });
   let control: HTMLElement = input;
   if (input instanceof HTMLSelectElement) {
@@ -308,6 +356,10 @@ function field(
 
 const select = (options: [string, string][]) =>
   el("select", {}, ...options.map(([value, text]) => el("option", { value }, text)));
+
+/** A folder is saved as typed, so it must not depend on where Captus was started. */
+const folderProblem = (value: string) =>
+  !value || (isMac() ? /^(\/|~(\/|$))/ : /^(~?[\\/]|~$|[a-z]:[\\/])/i).test(value) ? "" : `write the whole path, such as ${isMac() ? "~/Pictures/Shots" : "C:\\Shots"}`;
 
 const folder = (placeholder: string) => el("input", { type: "text", className: "input", placeholder, spellcheck: false });
 
@@ -429,6 +481,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
           folder("Empty: not saved to disk"),
           (c) => c.after_capture.save_dir,
           (c, value) => (c.after_capture.save_dir = value),
+          folderProblem,
         ),
         field(
           "Clean up",
@@ -460,7 +513,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
         shortcutRow("note", "Add a note to the last shot"),
       ),
       note(
-        "Click a field, then press keys or a mouse side button. Esc cancels. If your mouse software turns a button into a keystroke, that keystroke is recorded instead.",
+        "Click a field, then press keys or a mouse side button. Esc cancels, Delete clears the field. If your mouse software turns a button into a keystroke, that keystroke is recorded instead.",
       ),
       ...(isMac()
         ? []
@@ -571,6 +624,7 @@ const PAGES: { title: string; sub: string; icon: string; body: Node[] }[] = [
           folder(`Empty: your ${isMac() ? "Movies" : "Videos"} folder`),
           (c) => c.recording.save_dir,
           (c, value) => (c.recording.save_dir = value),
+          folderProblem,
         ),
       ),
       note(isMac() ? "GIF needs ffmpeg (brew install ffmpeg). MP4 works without it." : "Recording needs ffmpeg installed on this computer."),
@@ -662,7 +716,14 @@ const pages = PAGES.map((page, index) => {
   return { tab, node };
 });
 
-const surface = el("main", { className: "surface" }, ...pages.map((p) => p.node), nothing);
+// The settings file was damaged at the start: say so, on every page.
+const damaged = el("p", { className: "damaged", hidden: true, role: "alert" });
+void invoke<string | null>("config_problem").then((text) => {
+  damaged.textContent = text;
+  damaged.hidden = !text;
+});
+
+const surface = el("main", { className: "surface" }, damaged, ...pages.map((p) => p.node), nothing);
 
 /** One section at a time; while searching, every row whose label matches. */
 function showPages() {

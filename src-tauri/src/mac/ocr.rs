@@ -2,20 +2,36 @@
 
 use image::RgbaImage;
 use objc2::AnyThread;
-use objc2_core_foundation::{CFData, CFRetained};
+use objc2_core_foundation::{CFData, CFRetained, CGRect};
 use objc2_core_graphics::{
     kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSLocale, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSLocale, NSRange, NSString};
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-/// A piece of text and where it is, in pixels from the top left.
+use crate::ocr::Word;
+
+/// A piece of text and where it is, in pixels from the top left, with the place of each word.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
-    pub text: String,
+    pub words: Vec<Word>,
     pub left: f64,
     pub top: f64,
     pub height: f64,
+}
+
+/// The words of a text, and where each starts and ends in the units macOS counts in (UTF-16).
+fn words(text: &str) -> Vec<(&str, usize, usize)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        if !word.is_empty() {
+            out.push((word, at, word.encode_utf16().count()));
+        }
+        at += part.encode_utf16().count();
+    }
+    out
 }
 
 fn cg_image(image: &RgbaImage) -> Option<CFRetained<CGImage>> {
@@ -41,7 +57,8 @@ fn cg_image(image: &RgbaImage) -> Option<CFRetained<CGImage>> {
     }
 }
 
-pub fn recognize(image: &RgbaImage) -> anyhow::Result<Vec<Piece>> {
+/// `correct`: let macOS repair words by the rules of the language.
+pub fn recognize(image: &RgbaImage, correct: bool) -> anyhow::Result<Vec<Piece>> {
     objc2::rc::autoreleasepool(|_| {
         let picture = cg_image(image).ok_or_else(|| anyhow::anyhow!("the picture could not be read"))?;
         let (width, height) = (f64::from(image.width()), f64::from(image.height()));
@@ -49,7 +66,7 @@ pub fn recognize(image: &RgbaImage) -> anyhow::Result<Vec<Piece>> {
         unsafe {
             let request = VNRecognizeTextRequest::new();
             request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-            request.setUsesLanguageCorrection(true);
+            request.setUsesLanguageCorrection(correct);
             request.setAutomaticallyDetectsLanguage(true);
             if let Ok(known) = request.supportedRecognitionLanguagesAndReturnError() {
                 let known: Vec<String> = known.iter().map(|l| l.to_string()).collect();
@@ -72,15 +89,28 @@ pub fn recognize(image: &RgbaImage) -> anyhow::Result<Vec<Piece>> {
             Ok(found
                 .iter()
                 .filter_map(|seen| {
-                    let text = seen.topCandidates(1).firstObject()?.string().to_string();
+                    let best = seen.topCandidates(1).firstObject()?;
                     // Shares of the picture, with y going up.
-                    let area = seen.boundingBox();
-                    Some(Piece {
-                        text,
+                    let place = |text: &str, area: CGRect| Word {
+                        text: text.to_string(),
                         left: area.origin.x * width,
                         top: (1.0 - area.origin.y - area.size.height) * height,
+                        width: area.size.width * width,
                         height: area.size.height * height,
-                    })
+                    };
+                    let whole = place("", seen.boundingBox());
+                    let words = words(&best.string().to_string())
+                        .into_iter()
+                        .map(|(text, start, length)| {
+                            let area = best.boundingBoxForRange_error(NSRange::new(start, length));
+                            // Without a place of its own, a word gets that of the whole piece.
+                            area.map_or_else(
+                                |_| Word { text: text.to_string(), ..whole.clone() },
+                                |area| place(text, area.boundingBox()),
+                            )
+                        })
+                        .collect();
+                    Some(Piece { words, left: whole.left, top: whole.top, height: whole.height })
                 })
                 .collect())
         }
@@ -103,7 +133,7 @@ fn languages(wanted: &[String], known: &[String]) -> Vec<String> {
 }
 
 /// Pieces side by side become one line, lines go top to bottom.
-pub fn lines(mut pieces: Vec<Piece>) -> Vec<(f64, String)> {
+pub fn lines(mut pieces: Vec<Piece>) -> Vec<(f64, Vec<Word>)> {
     pieces.sort_by(|a, b| (a.top + a.height / 2.0).total_cmp(&(b.top + b.height / 2.0)));
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     for piece in pieces {
@@ -119,7 +149,7 @@ pub fn lines(mut pieces: Vec<Piece>) -> Vec<(f64, String)> {
         .map(|mut row| {
             row.sort_by(|a, b| a.left.total_cmp(&b.left));
             let middle = row[0].top + row[0].height / 2.0;
-            (middle, row.into_iter().map(|p| p.text).collect::<Vec<_>>().join(" "))
+            (middle, row.into_iter().flat_map(|p| p.words).collect())
         })
         .collect()
 }
@@ -129,14 +159,22 @@ mod tests {
     use super::*;
 
     fn piece(text: &str, left: f64, top: f64) -> Piece {
-        Piece { text: text.into(), left, top, height: 20.0 }
+        let words = vec![Word { text: text.into(), left, top, width: 50.0, height: 20.0 }];
+        Piece { words, left, top, height: 20.0 }
     }
 
     #[test]
     fn pieces_on_one_row_become_one_line() {
         let pieces = vec![piece("42", 300.0, 12.0), piece("below", 0.0, 40.0), piece("Total", 0.0, 10.0)];
-        let text: Vec<String> = lines(pieces).into_iter().map(|l| l.1).collect();
-        assert_eq!(text, ["Total 42", "below"]);
+        let text: Vec<Vec<String>> =
+            lines(pieces).into_iter().map(|l| l.1.into_iter().map(|w| w.text).collect()).collect();
+        assert_eq!(text, [vec!["Total", "42"], vec!["below"]]);
+    }
+
+    #[test]
+    fn words_are_counted_the_way_macos_does() {
+        assert_eq!(words("a  \u{1F511}b cé"), [("a", 0, 1), ("\u{1F511}b", 3, 3), ("cé", 7, 2)]);
+        assert!(words("  ").is_empty());
     }
 
     /// Reads the PNG named in CAPTUS_TEXT_IMAGE:
@@ -149,6 +187,17 @@ mod tests {
         let text = crate::ocr::recognize(&image).unwrap();
         println!("{:?}\n{text}", started.elapsed());
         assert!(!text.is_empty());
+    }
+
+    /// Prints the places only: `CAPTUS_SECRETS_IMAGE=a.png cargo test --lib finds_secrets -- --nocapture`
+    #[test]
+    fn finds_secrets_in_a_picture() {
+        let Ok(path) = std::env::var("CAPTUS_SECRETS_IMAGE") else { return };
+        let image = image::open(path).unwrap().to_rgba8();
+        let started = std::time::Instant::now();
+        let areas = crate::ocr::find_secrets(&image).unwrap();
+        println!("{:?}\n{areas:#?}", started.elapsed());
+        assert!(!areas.is_empty());
     }
 
     #[test]

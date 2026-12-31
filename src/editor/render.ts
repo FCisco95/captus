@@ -18,6 +18,8 @@ import { cellSize, gridFor, mosaic } from "./redact";
 
 export const FONT_FAMILY = `"Segoe UI", system-ui, -apple-system, sans-serif`;
 export const LINE_HEIGHT = 1.25;
+/** Grey, so a covered secret is easy to see on light and on dark pages. */
+const SOLID = "#7c7c80";
 
 const textFont = (size: number) => `600 ${size}px ${FONT_FAMILY}`;
 
@@ -63,7 +65,7 @@ export class Picture {
   redaction(shape: HideShape): { image: HTMLCanvasElement; box: Rect } | null {
     const box = pixelRect(shape.box, this.width, this.height);
     if (box.w < 1 || box.h < 1) return null;
-    const key = `${shape.kind}:${shape.seed}:${box.x},${box.y},${box.w},${box.h}`;
+    const key = shape.solid ? `solid:${box.w},${box.h}` : `${shape.kind}:${shape.seed}:${box.x},${box.y},${box.w},${box.h}`;
     let entry = this.cache.get(shape.id);
     if (entry?.key !== key) {
       entry = { key, image: this.redact(shape, box) };
@@ -73,6 +75,12 @@ export class Picture {
   }
 
   private redact(shape: HideShape, box: Rect): HTMLCanvasElement {
+    if (shape.solid) {
+      const flat = canvas(box.w, box.h);
+      flat.ctx.fillStyle = SOLID;
+      flat.ctx.fillRect(0, 0, box.w, box.h);
+      return flat.el;
+    }
     const pixels = this.source.getImageData(box.x, box.y, box.w, box.h).data;
     const { cols, rows } = gridFor(box, cellSize(box, this.unit));
     const cells = mosaic(pixels, box.w, box.h, cols, rows, shape.seed);

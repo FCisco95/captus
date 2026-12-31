@@ -135,6 +135,27 @@ pub fn start(app: &AppHandle, rect: Rect) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tell the user in plain words that something did not work, in the bar next to `near` (the main
+/// screen without one). It never takes the bar from a recording.
+pub fn notice(app: &AppHandle, near: Option<Rect>, message: String) {
+    let Some(recorder) = app.try_state::<Recorder>() else { return };
+    let near = near.or_else(|| {
+        let all = crate::capture::monitors().ok()?;
+        all.iter().find(|m| m.primary).or(all.first()).map(|m| m.rect())
+    });
+    let session = {
+        let mut inner = lock(&recorder.inner);
+        // "Recording" without an active one: it just ended, and its own message comes next.
+        if inner.active.is_some() || matches!(inner.status, Status::Saving | Status::Recording { .. }) {
+            return;
+        }
+        inner.session += 1;
+        inner.rect = near;
+        inner.session
+    };
+    publish(app, session, Status::Failed { message });
+}
+
 /// Stop, finish the file, and copy the file to the clipboard. Returns at once: the file is
 /// finished in the background, then `recording-finished` carries its path.
 pub fn stop(app: &AppHandle) -> anyhow::Result<()> {
@@ -146,7 +167,7 @@ pub fn stop(app: &AppHandle) -> anyhow::Result<()> {
     };
     publish(app, session, Status::Saving);
     let app = app.clone();
-    std::thread::spawn(move || finish(&app, session, active));
+    std::thread::spawn(move || finish(&app, session, active, None));
     Ok(())
 }
 
@@ -213,7 +234,10 @@ fn launch(app: &AppHandle, rect: Rect) -> anyhow::Result<Active> {
     #[cfg(windows)]
     let engine = Ffmpeg::spawn(record_args(rect, config.fps, &output), Stdio::piped())?;
     #[cfg(target_os = "macos")]
-    let engine = Engine::start(rect, config.fps, &output)?;
+    let engine = Engine::start(rect, config.fps, &output).inspect_err(|_| {
+        // The file is made before the first picture comes: leave no broken video behind.
+        let _ = std::fs::remove_file(&output);
+    })?;
     Ok(Active { engine, output, gif, started: Instant::now() })
 }
 
@@ -235,12 +259,14 @@ fn watch(app: AppHandle, session: u64) {
             active
         };
         let why = active.engine.why();
-        publish(&app, session, Status::Failed { message: format!("Recording stopped by itself. {why}") });
+        publish(&app, session, Status::Saving);
+        finish(&app, session, active, Some(why));
         return;
     });
 }
 
-fn finish(app: &AppHandle, session: u64, active: Active) {
+/// `alone` says why, when the recording ended without being asked to. What it has is kept too.
+fn finish(app: &AppHandle, session: u64, active: Active, alone: Option<String>) {
     let Active { engine, output, gif, .. } = active;
     let stopped = {
         let recorder = app.state::<Recorder>();
@@ -248,7 +274,7 @@ fn finish(app: &AppHandle, session: u64, active: Active) {
         engine.quit(STOP_TIMEOUT)
     };
     if let Err(e) = stopped {
-        let message = format!("The recording may be damaged: {}. {e:#}", output.display());
+        let message = unfinished(&output, alone.as_deref(), &format!("{e:#}"));
         publish(app, session, Status::Failed { message });
         return;
     }
@@ -267,6 +293,15 @@ fn finish(app: &AppHandle, session: u64, active: Active) {
         }
     }
 
+    // Nobody asked for the file now, so the clipboard stays as it is.
+    if let Some(why) = alone {
+        let path = file.to_string_lossy().into_owned();
+        let _ = app.emit("recording-finished", &path);
+        let message = ended_alone(&path, &why, problem.as_deref());
+        publish(app, session, Status::Failed { message });
+        return;
+    }
+
     let copied = match crate::clipboard::write_files(app, std::slice::from_ref(&file)) {
         Ok(()) => true,
         Err(e) => {
@@ -281,6 +316,27 @@ fn finish(app: &AppHandle, session: u64, active: Active) {
         None => Status::Done { path, copied },
     };
     publish(app, session, status);
+}
+
+/// What to say when the recording ended without being asked to, and its file is complete.
+fn ended_alone(path: &str, why: &str, problem: Option<&str>) -> String {
+    let mut message = format!("Recording stopped by itself, saved as {path}.");
+    for more in [Some(why), problem].into_iter().flatten().filter(|m| !m.is_empty()) {
+        message.push(' ');
+        message.push_str(more);
+    }
+    message
+}
+
+/// What to say when the file could not be completed. An empty file is deleted: it holds nothing.
+fn unfinished(file: &Path, alone: Option<&str>, problem: &str) -> String {
+    let start = if alone.is_some() { "Recording stopped by itself" } else { "The recording could not be completed" };
+    let why = alone.filter(|w| !w.is_empty()).unwrap_or(problem);
+    if std::fs::metadata(file).map_or(0, |m| m.len()) == 0 {
+        let _ = std::fs::remove_file(file);
+        return format!("{start} and nothing was saved. {why}");
+    }
+    format!("{start}. The first part may be in {}. {why}", file.display())
 }
 
 fn finish_on_exit(app: &AppHandle) {
@@ -514,9 +570,10 @@ impl Ffmpeg {
         matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
+    /// `quit` gives ffmpeg's own words.
     #[cfg(windows)]
-    fn why(self) -> String {
-        self.wait().err().map(|e| format!("{e:#}")).unwrap_or_default()
+    fn why(&self) -> String {
+        String::new()
     }
 
     /// Ask ffmpeg to end with "q" so the file is finalised. Kill it only after `timeout`.
@@ -657,8 +714,9 @@ fn record_args(rect: Rect, fps: u32, output: &Path) -> Vec<OsString> {
         "-an",
         "-vf", "scale=out_color_matrix=bt709,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        // No faststart: it rewrites the whole file at the end, and being closed during that (a long
+        // recording, Captus quitting) would lose it.
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-        "-movflags", "+faststart",
     ]);
     args.push(output.into());
     args
@@ -815,6 +873,29 @@ mod tests {
         // Input options must come before the input.
         let input = args.iter().position(|a| a == "-i").unwrap();
         assert!(args.iter().position(|a| a == "-video_size").unwrap() < input);
+    }
+
+    #[test]
+    fn a_recording_that_ended_alone_also_says_that_the_gif_failed() {
+        assert_eq!(ended_alone("a.mp4", "", None), "Recording stopped by itself, saved as a.mp4.");
+        let both = ended_alone("a.mp4", "The screen is gone.", Some("GIF conversion failed, the MP4 was kept."));
+        assert!(both.ends_with("a.mp4. The screen is gone. GIF conversion failed, the MP4 was kept."), "{both}");
+    }
+
+    #[test]
+    fn a_recording_that_failed_says_where_its_first_part_is() {
+        let dir = std::env::temp_dir().join(format!("captus-test-unfinished-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"video").unwrap();
+        let kept = unfinished(&file, None, "disk full");
+        assert!(kept.contains(&*file.to_string_lossy()) && kept.ends_with("disk full"), "{kept}");
+        assert!(file.exists());
+        std::fs::write(&file, b"").unwrap();
+        let empty = unfinished(&file, Some("The screen is gone"), "no frames");
+        assert_eq!(empty, "Recording stopped by itself and nothing was saved. The screen is gone");
+        assert!(!file.exists(), "an empty file is not left behind");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

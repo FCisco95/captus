@@ -34,9 +34,13 @@ function say(text: string, error = false) {
   hint.classList.toggle("error", error);
 }
 
-/** Show the shot Rust has in mind, or the one named. */
-async function load(id?: number) {
-  const next = await invoke<Current | null>("note_current", { id: id ?? null });
+/** Show the shot Rust has in mind, or the first of the named ones that is still in the queue. */
+async function load(ids: (number | null)[] = [null]) {
+  let next: Current | null = null;
+  for (const id of ids) {
+    next = await invoke<Current | null>("note_current", { id });
+    if (next) break;
+  }
   if (!next) return close();
   shot = next;
   input.value = next.note;
@@ -51,6 +55,8 @@ async function load(id?: number) {
   picture.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
 }
 
+const characters = new Intl.Segmenter();
+
 /** The words of each line, broken where they no longer fit. */
 function wrap(pen: CanvasRenderingContext2D, text: string, width: number) {
   const lines: string[] = [];
@@ -64,12 +70,16 @@ function wrap(pen: CanvasRenderingContext2D, text: string, width: number) {
       }
       if (line) lines.push(line);
       line = word;
-      // A word wider than the strip, such as a long address.
-      while (pen.measureText(line).width > width && line.length > 1) {
-        let fits = line.length - 1;
-        while (fits > 1 && pen.measureText(line.slice(0, fits)).width > width) fits--;
-        lines.push(line.slice(0, fits));
-        line = line.slice(fits);
+      if (pen.measureText(line).width <= width) continue;
+      // A word wider than the strip, such as a long address. Never cut inside a character: an
+      // emoji is several units long.
+      line = "";
+      for (const { segment } of characters.segment(word)) {
+        if (line && pen.measureText(line + segment).width > width) {
+          lines.push(line);
+          line = "";
+        }
+        line += segment;
       }
     }
     if (line) lines.push(line);
@@ -131,7 +141,9 @@ async function step(by: number) {
   if (!shot) return;
   const { id, ids } = shot;
   if (!(await save())) return;
-  await load(ids[(ids.indexOf(id) + by + ids.length) % ids.length]);
+  // The ones that left the queue since are skipped. The last to try is this shot itself.
+  const at = ids.indexOf(id);
+  await load(ids.map((_, i) => ids[(at + by * (i + 1) + ids.length * ids.length) % ids.length]));
 }
 
 window.addEventListener("keydown", (event) => {

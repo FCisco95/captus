@@ -31,6 +31,8 @@ pub struct Shot {
     pub note: String,
     /// The picture without the note. None when there is no note.
     pub plain: Option<Arc<RgbaImage>>,
+    /// Another number for each new picture, so a thumbnail is made once per picture.
+    pub version: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -41,11 +43,12 @@ pub struct ShotMeta {
     pub created_ms: i64,
     pub origin: Origin,
     pub note: String,
+    pub version: u64,
 }
 
 impl From<&Shot> for ShotMeta {
     fn from(s: &Shot) -> Self {
-        Self { id: s.id, width: s.image.width(), height: s.image.height(), created_ms: s.created_ms, origin: s.origin, note: s.note.clone() }
+        Self { id: s.id, width: s.image.width(), height: s.image.height(), created_ms: s.created_ms, origin: s.origin, note: s.note.clone(), version: s.version }
     }
 }
 
@@ -54,16 +57,58 @@ impl From<&Shot> for ShotMeta {
 pub struct Store {
     next: AtomicU64,
     shots: Mutex<Vec<Shot>>,
-    /// The shots that left the queue last, packed as PNG, so a paste into the wrong place can be
-    /// repeated. In memory, like the queue.
-    gone: Arc<Mutex<Vec<Packed>>>,
+    /// The shots that left the queue last, so a paste into the wrong place can be repeated. In
+    /// memory, like the queue.
+    gone: Arc<Mutex<Gone>>,
 }
 
+#[derive(Default)]
+struct Gone {
+    /// Goes up with each batch, so packing an old one never touches the next.
+    batch: u64,
+    shots: Vec<Kept>,
+}
+
+enum Kept {
+    /// As it left the queue: not packed yet, or packing failed.
+    Whole(Shot),
+    Packed(Packed),
+}
+
+/// A shot as PNG, which takes a fraction of the memory.
 struct Packed {
     id: u64,
     png: Vec<u8>,
     created_ms: i64,
     origin: Origin,
+    note: String,
+    version: u64,
+    /// Size of the picture under the note, when there is one.
+    plain: Option<(u32, u32)>,
+}
+
+impl Packed {
+    fn new(shot: &Shot) -> anyhow::Result<Self> {
+        Ok(Self {
+            id: shot.id,
+            png: png_bytes(&shot.image)?,
+            created_ms: shot.created_ms,
+            origin: shot.origin,
+            note: shot.note.clone(),
+            version: shot.version,
+            plain: shot.plain.as_ref().map(|p| p.dimensions()),
+        })
+    }
+
+    fn open(self) -> Option<Shot> {
+        let image = image::load_from_memory_with_format(&self.png, image::ImageFormat::Png).ok()?.to_rgba8();
+        // `above` puts the picture at the bottom left.
+        let plain = self.plain.map(|(width, height)| {
+            let top = image.height().saturating_sub(height);
+            Arc::new(image::imageops::crop_imm(&image, 0, top, width, height).to_image())
+        });
+        Some(Shot { id: self.id, image: Arc::new(image), created_ms: self.created_ms, origin: self.origin, note: self.note, plain, version: self.version })
+    }
 }
 
 impl Store {
@@ -71,9 +116,9 @@ impl Store {
         self.shots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn add(&self, image: RgbaImage, origin: Origin) -> u64 {
+    pub fn add(&self, image: impl Into<Arc<RgbaImage>>, origin: Origin) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        self.lock().push(Shot { id, image: Arc::new(image), created_ms: now_ms(), origin, note: String::new(), plain: None });
+        self.lock().push(Shot { id, image: image.into(), created_ms: now_ms(), origin, note: String::new(), plain: None, version: id });
         id
     }
 
@@ -86,6 +131,7 @@ impl Store {
         match self.lock().iter_mut().find(|s| s.id == id) {
             Some(shot) => {
                 shot.image = Arc::new(image);
+                shot.version = self.next.fetch_add(1, Ordering::Relaxed) + 1;
                 // Whatever note it had is part of these pixels now.
                 shot.note.clear();
                 shot.plain = None;
@@ -98,18 +144,24 @@ impl Store {
     /// Put a note on a shot, in place of an earlier one. No strip takes it away. False if the shot
     /// is gone.
     pub fn annotate(&self, id: u64, note: String, strip: Option<RgbaImage>) -> bool {
-        let Some(shot) = self.get(id) else { return false };
-        let plain = shot.plain.unwrap_or(shot.image);
-        let (image, note, plain) = match strip {
-            Some(strip) => (Arc::new(above(&strip, &plain)), note, Some(plain)),
-            None => (plain, String::new(), None),
-        };
-        match self.lock().iter_mut().find(|s| s.id == id) {
-            Some(shot) => {
-                (shot.image, shot.note, shot.plain) = (image, note, plain);
-                true
+        loop {
+            let Some(shot) = self.get(id) else { return false };
+            let before = shot.image.clone();
+            let plain = shot.plain.unwrap_or(shot.image);
+            let (image, note, plain) = match &strip {
+                Some(strip) => (Arc::new(above(strip, &plain)), note.clone(), Some(plain)),
+                None => (plain, String::new(), None),
+            };
+            match self.lock().iter_mut().find(|s| s.id == id) {
+                Some(shot) if Arc::ptr_eq(&shot.image, &before) => {
+                    (shot.image, shot.note, shot.plain) = (image, note, plain);
+                    shot.version = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+                    return true;
+                }
+                // The editor saved over it in the meantime: put the note on the new picture.
+                Some(_) => {}
+                None => return false,
             }
-            None => false,
         }
     }
 
@@ -136,31 +188,42 @@ impl Store {
         if left.is_empty() {
             return;
         }
+        let batch = {
+            let mut gone = self.lock_gone();
+            gone.batch += 1;
+            gone.shots = left.iter().cloned().map(Kept::Whole).collect();
+            gone.batch
+        };
+        // Packing takes a while, so nobody waits for it: until then the shots are kept as they are.
         let gone = self.gone.clone();
-        let (locked, ready) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            // Held while packing: a `bring_back` right after waits for it.
-            let mut gone = gone.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = locked.send(());
-            *gone = left
-                .iter()
-                .filter_map(|s| {
-                    let png = png_bytes(&s.image).ok()?;
-                    Some(Packed { id: s.id, png, created_ms: s.created_ms, origin: s.origin })
-                })
-                .collect();
+            for (i, shot) in left.into_iter().enumerate() {
+                let Ok(packed) = Packed::new(&shot) else { continue };
+                let mut gone = gone.lock().unwrap_or_else(|e| e.into_inner());
+                if gone.batch != batch {
+                    return;
+                }
+                gone.shots[i] = Kept::Packed(packed);
+            }
         });
-        let _ = ready.recv();
+    }
+
+    fn lock_gone(&self) -> std::sync::MutexGuard<'_, Gone> {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Put the shots that left last back at the front of the queue. Returns how many.
     pub fn bring_back(&self) -> usize {
-        let packed = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|e| e.into_inner()));
-        let back: Vec<Shot> = packed
-            .iter()
-            .filter_map(|p| {
-                let image = image::load_from_memory_with_format(&p.png, image::ImageFormat::Png).ok()?.to_rgba8();
-                Some(Shot { id: p.id, image: Arc::new(image), created_ms: p.created_ms, origin: p.origin, note: String::new(), plain: None })
+        let kept = {
+            let mut gone = self.lock_gone();
+            gone.batch += 1;
+            std::mem::take(&mut gone.shots)
+        };
+        let back: Vec<Shot> = kept
+            .into_iter()
+            .filter_map(|kept| match kept {
+                Kept::Whole(shot) => Some(shot),
+                Kept::Packed(packed) => packed.open(),
             })
             .collect();
         let count = back.len();
@@ -215,7 +278,10 @@ pub fn changed(app: &AppHandle) {
 /// when the settings say so, and the editor opens when the settings say so. Returns the shot id.
 pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
     let config = crate::config::get(app);
-    if config.after_capture.copy && origin != Origin::Clipboard {
+    let image = Arc::new(image);
+    // With the queue on normal paste, `queue` copies the whole queue in a moment. Copying this one
+    // first would let a quick paste give one shot of many, and would encode it twice.
+    if config.after_capture.copy && !config.paste.auto_queue && origin != Origin::Clipboard {
         if let Err(e) = crate::clipboard::write_image(app, &image) {
             log::warn!("copy to clipboard failed: {e:#}");
         }
@@ -224,6 +290,8 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
     if !save_dir.is_empty() && origin != Origin::Clipboard {
         // The user asked for a file per capture. Encode off this thread: a full screen takes a moment.
         let copy = image.clone();
+        #[cfg(target_os = "macos")]
+        let handle = app.clone();
         std::thread::spawn(move || {
             let dir = std::path::PathBuf::from(save_dir);
             // The same names as files saved from the editor.
@@ -231,6 +299,9 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
             let saved = png_bytes(&copy).and_then(|png| Ok(crate::library::write_new(&dir, taken, false, &png)?));
             if let Err(e) = saved {
                 log::warn!("saving the capture failed: {e:#}");
+                // A full or ejected disk would otherwise go unnoticed until the shot is missed.
+                #[cfg(target_os = "macos")]
+                crate::tray::flash(&handle, "Shot not saved");
             }
         });
     }
@@ -273,8 +344,9 @@ pub fn shot_remove(app: AppHandle, id: u64) {
     }
 }
 
-/// PNG bytes of one shot, sent as raw bytes (not JSON).
-#[tauri::command]
+/// PNG bytes of one shot, sent as raw bytes (not JSON). Off the main thread: packing a full screen
+/// takes a moment.
+#[tauri::command(async)]
 pub fn shot_png(app: AppHandle, id: u64) -> Result<tauri::ipc::Response, String> {
     let shot = store(&app).get(id).ok_or("That screenshot is no longer in the queue")?;
     png_bytes(&shot.image).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
@@ -303,12 +375,33 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_comes_back_with_its_note() {
+        let store = Store::default();
+        let picture = RgbaImage::from_pixel(4, 3, image::Rgba([9, 9, 9, 255]));
+        let id = store.add(picture.clone(), Origin::Region);
+        assert!(store.annotate(id, "look".into(), Some(RgbaImage::new(6, 2))));
+        // Both at once, and after it was packed.
+        for packed in [false, true] {
+            store.clear();
+            while packed && store.lock_gone().shots.iter().any(|k| matches!(k, Kept::Whole(_))) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(store.bring_back(), 1);
+            let shot = store.get(id).unwrap();
+            assert_eq!((shot.note.as_str(), shot.image.dimensions()), ("look", (6, 5)));
+            assert_eq!(*shot.plain.unwrap(), picture);
+        }
+    }
+
+    #[test]
     fn store_keeps_order_and_replaces_in_place() {
         let store = Store::default();
         let a = store.add(RgbaImage::new(2, 2), Origin::Region);
         let b = store.add(RgbaImage::new(3, 3), Origin::Window);
         assert_eq!(store.metas().iter().map(|m| m.id).collect::<Vec<_>>(), vec![a, b]);
+        let version = store.get(a).unwrap().version;
         assert!(store.replace(a, RgbaImage::new(5, 5)));
+        assert_ne!(store.get(a).unwrap().version, version);
         assert_eq!(store.get(a).unwrap().image.width(), 5);
         assert!(store.remove(a));
         assert!(!store.remove(a));

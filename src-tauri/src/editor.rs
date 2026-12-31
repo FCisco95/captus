@@ -153,7 +153,9 @@ pub struct Saved {
 pub async fn editor_save(app: AppHandle, request: Request<'_>) -> Result<Saved, String> {
     let mut id = shot_id(&request)?;
     let image = decode(&body(&request)?)?;
-    if !core::store(&app).replace(id, image.clone()) {
+    // "Done" without a change keeps the shot as it is, so its note can still be edited.
+    let unchanged = core::store(&app).get(id).is_some_and(|shot| *shot.image == image);
+    if !unchanged && !core::store(&app).replace(id, image.clone()) {
         // The shot left the queue while it was being edited. Do not lose the work.
         id = core::deliver(&app, image.clone(), Origin::Editor);
     }
@@ -185,6 +187,17 @@ pub async fn editor_export(app: AppHandle, request: Request<'_>) -> Result<Strin
     crate::library::write_new(&dir, crate::library::local_time(taken_ms), true, &png)
         .map(|path| path.display().to_string())
         .map_err(|e| format!("Could not write the file: {e}"))
+}
+
+/// Body: PNG bytes of the picture as it is now. Returns where it shows what looks like a secret.
+/// Only the places go to the page, never the text.
+#[tauri::command]
+pub async fn editor_secrets(request: Request<'_>) -> Result<Vec<crate::ocr::Area>, String> {
+    let image = decode(&body(&request)?)?;
+    tauri::async_runtime::spawn_blocking(move || crate::ocr::find_secrets(&image))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
 }
 
 fn shot_id(request: &Request<'_>) -> Result<u64, String> {

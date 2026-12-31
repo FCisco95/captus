@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "about",
+  "description": "The settings show the version.",
+  "windows": ["settings"],
+  "permissions": ["core:app:allow-version"]
+}

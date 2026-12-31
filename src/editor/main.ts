@@ -707,10 +707,25 @@ async function copyText() {
   }
   await guarded("Could not copy text", async () => {
     note("Reading text...");
-    const text = await invoke<string>("ocr_shot", { id: shotId });
-    if (!text.trim()) return note("No text found");
-    await navigator.clipboard.writeText(text);
-    note("Text copied");
+    const found = await invoke<boolean>("ocr_shot", { id: shotId });
+    note(found ? "Text copied" : "No text found");
+  });
+}
+
+/** Cover what looks like a secret with ordinary marks, all in one undo step. */
+async function hideSecrets() {
+  await guarded("Could not look for secrets", async () => {
+    const searched = picture!;
+    note("Looking for secrets...");
+    // Send the marks that already hide something, so a second run finds only what is left.
+    const png = flatten(searched, { shapes: history.present.shapes.filter(isHiding), crop: null });
+    const areas = await invoke<Rect[]>("editor_secrets", png);
+    if (picture !== searched) return;
+    if (!areas.length) return note("No secrets found. This check can miss some, so look before you send.");
+    const marks = areas.map((box): Shape => ({ id: ++lastShapeId, kind: "pixelate", box, seed: 0, solid: true }));
+    commit({ ...history.present, shapes: [...history.present.shapes, ...marks] });
+    const count = marks.length === 1 ? "1 place" : `${marks.length} places`;
+    note(`Covered ${count}. This check can miss some, so look before you send.`);
   });
 }
 
@@ -741,7 +756,12 @@ async function open(id: number) {
   if (opening) return;
   opening = true;
   try {
-    while (wanted && wanted !== shotId) {
+    for (;;) {
+      // Let a save finish first. Asking about changes it is saving, or closing after it, would
+      // leave this window empty instead of showing the new shot. The shot being saved can be
+      // asked for again too, so wait before comparing.
+      while (busy) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!wanted || wanted === shotId) break;
       commitText();
       if (isDirty()) {
         const choice = await ask("Save your changes to the previous screenshot?", UNSAVED);
@@ -766,7 +786,8 @@ async function close() {
   adopt(null, 0);
   render(); // clear now, so the old image does not flash when the window returns
   await new Promise((resolve) => setTimeout(resolve, 30));
-  if (wanted) return;
+  // Another shot is on its way, or already here: hiding now would hide that one.
+  if (wanted || picture) return;
   await getCurrentWindow().hide();
   await invoke("editor_closed");
 }
@@ -794,6 +815,7 @@ const ACTIONS: Record<string, () => unknown> = {
   redo: () => travel("redo"),
   zoom: () => (view.fit ? zoomTo(1) : fitView()),
   ocr: copyText,
+  secrets: hideSecrets,
   copy: copyImage,
   export: exportImage,
   done,
@@ -865,6 +887,8 @@ window.addEventListener("keydown", (e) => {
     if (shape) commit(putShape(history.present, moveShape(shape, NUDGE[key][0] * step, NUDGE[key][1] * step)));
   } else if (key === "[" || key === "]") {
     setSize(sizeIndex + (key === "]" ? 1 : -1));
+  } else if (key === "s") {
+    if (!e.repeat) void hideSecrets();
   } else if (COLORS[Number(key) - 1]) {
     setColor(COLORS[Number(key) - 1].value);
   } else {

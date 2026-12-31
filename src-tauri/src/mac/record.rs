@@ -85,6 +85,9 @@ impl File {
             input.setExpectsMediaDataInRealTime(true);
             anyhow::ensure!(writer.canAddInput(&input), "macOS refused the video settings");
             writer.addInput(&input);
+            // Every few seconds the file becomes playable up to there, so a full disk or a crash cannot
+            // take the whole recording.
+            writer.setMovieFragmentInterval(CMTime::new(5, 1));
             let file = Self { writer, input, last: None, done: false };
             anyhow::ensure!(file.writer.startWriting(), "{}", file.problem());
             Ok(file)
@@ -121,17 +124,32 @@ impl File {
         }
     }
 
-    /// Repeat the last picture at `end`, so the video lasts as long as the recording did.
+    /// Close the video at `end`. After this only the file itself has to be written out.
     fn finish(&mut self, end: CMTime) -> anyhow::Result<()> {
         self.done = true;
         let last = self.last.take().ok_or_else(|| anyhow::anyhow!("macOS sent no picture"))?;
+        // Without the still ending there is still a video to keep.
+        if let Err(e) = self.hold(&last, end) {
+            log::warn!("the recording ends at its last change: {e:#}");
+        }
+        // SAFETY: plain calls; on a writer that is not writing any more they would throw.
+        unsafe {
+            anyhow::ensure!(self.writer.status() == AVAssetWriterStatus::Writing, "{}", self.problem());
+            self.input.markAsFinished();
+        }
+        Ok(())
+    }
+
+    /// Repeat the last picture at `end`, so the video lasts as long as the recording did.
+    fn hold(&self, last: &CMSampleBuffer, end: CMTime) -> anyhow::Result<()> {
         // SAFETY: as in `frame`; the timing and the copy live through the call that uses them.
         unsafe {
+            anyhow::ensure!(self.writer.status() == AVAssetWriterStatus::Writing, "{}", self.problem());
             if seconds(end) > seconds(last.presentation_time_stamp()) {
                 let timing =
                     CMSampleTimingInfo { duration: kCMTimeInvalid, presentationTimeStamp: end, decodeTimeStamp: kCMTimeInvalid };
                 let mut copy: *mut CMSampleBuffer = std::ptr::null_mut();
-                CMSampleBuffer::create_copy_with_new_timing(None, &last, 1, &timing, NonNull::from(&mut copy));
+                CMSampleBuffer::create_copy_with_new_timing(None, last, 1, &timing, NonNull::from(&mut copy));
                 let copy = NonNull::new(copy).ok_or_else(|| anyhow::anyhow!("macOS did not copy the last picture"))?;
                 let copy = CFRetained::from_raw(copy);
                 let waiting = Instant::now();
@@ -145,7 +163,6 @@ impl File {
                 );
                 self.writer.endSessionAtSourceTime(end);
             }
-            self.input.markAsFinished();
         }
         Ok(())
     }
@@ -269,12 +286,19 @@ impl Recording {
         match started.recv_timeout(Duration::from_secs(10)) {
             Ok(None) => {}
             Ok(Some(why)) => anyhow::bail!("Recording did not start: {why}"),
-            Err(_) => anyhow::bail!("Recording did not start in time"),
+            Err(_) => {
+                // It may still start later, with nobody left to stop it.
+                Self { stream, delegate, news, problem: None }.stop();
+                anyhow::bail!("Recording did not start in time")
+            }
         }
         let this = Self { stream, delegate, news, problem: None };
         match this.news.recv_timeout(Duration::from_secs(5)) {
             Ok(News::Started) => Ok(this),
-            Ok(News::Failed(why)) => anyhow::bail!("Recording did not start: {why}"),
+            Ok(News::Failed(why)) => {
+                this.stop();
+                anyhow::bail!("Recording did not start: {why}")
+            }
             Err(_) => {
                 this.stop();
                 anyhow::bail!("Recording did not start: macOS sent no picture")
@@ -292,8 +316,9 @@ impl Recording {
         self.problem.is_some()
     }
 
-    pub fn why(self) -> String {
-        self.problem.unwrap_or_default()
+    /// Why it ended by itself.
+    pub fn why(&self) -> String {
+        self.problem.clone().unwrap_or_default()
     }
 
     fn stop(&self) {
@@ -306,11 +331,9 @@ impl Recording {
         let _ = stopped.recv_timeout(Duration::from_secs(2));
     }
 
-    /// Stop, and wait until the file is complete.
-    pub fn quit(mut self, timeout: Duration) -> anyhow::Result<()> {
-        if self.ended() {
-            anyhow::bail!("{}", self.why());
-        }
+    /// Stop, and wait until the file is complete. Also after it ended by itself (a screen unplugged,
+    /// "Stop sharing" in the menu bar): what was recorded until then is worth keeping.
+    pub fn quit(self, timeout: Duration) -> anyhow::Result<()> {
         // SAFETY: the clock that also stamps the frames.
         let end = unsafe { CMClock::host_time_clock().time() };
         self.stop();

@@ -18,11 +18,20 @@ interface Monitor extends Rect {
   scale: number;
 }
 
+/** One screen in points (x, y, width, height) and in physical pixels. */
+interface Place {
+  points: [number, number, number, number];
+  pixels: Rect;
+  scale: number;
+}
+
 interface Open {
   session: number;
   index: number;
   monitor: Monitor;
   monitors: number;
+  /** Every screen, on a Mac with more than one. */
+  places: Place[];
   desktop: Rect;
   picks: Rect[];
   cursor: [number, number];
@@ -96,7 +105,22 @@ for (const y of [-1, 0, 1]) {
 const scale = () => window.devicePixelRatio || open?.monitor.scale || 1;
 
 function toPhysical(e: MouseEvent): Point {
-  const { monitor, desktop } = open!;
+  const { monitor, desktop, places } = open!;
+  // On a Mac a drag that has gone on to another screen still counts in points: use that screen's
+  // scale. On Windows the numbers are right as they are.
+  const home = places.find((p) => p.pixels.x === monitor.x && p.pixels.y === monitor.y);
+  if (home) {
+    const x = home.points[0] + e.clientX;
+    const y = home.points[1] + e.clientY;
+    const off = ({ points: [left, top, width, height] }: Place) =>
+      Math.max(left - x, x - (left + width), 0) + Math.max(top - y, y - (top + height), 0);
+    const there = places.reduce((best, p) => (off(p) < off(best) ? p : best), home);
+    const { pixels, points } = there;
+    return {
+      x: clamp(Math.round((x - points[0]) * there.scale) + pixels.x, pixels.x, pixels.x + pixels.width - 1),
+      y: clamp(Math.round((y - points[1]) * there.scale) + pixels.y, pixels.y, pixels.y + pixels.height - 1),
+    };
+  }
   const at = (css: number, origin: number, min: number, length: number) =>
     clamp(Math.round(css * scale()) + origin, min, min + length - 1);
   // During a drag the pointer may be on another screen; the coordinates go on past this one.

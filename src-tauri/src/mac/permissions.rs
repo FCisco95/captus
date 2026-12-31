@@ -92,7 +92,15 @@ mod login {
                 msg_send![&*service, unregisterAndReturnError: _]
             }
         };
-        done.map_err(|e| e.localizedDescription().to_string())
+        done.map_err(|e| e.localizedDescription().to_string())?;
+        // Registered, but the user once switched Captus off in that list, and only they can undo it.
+        const NEEDS_APPROVAL: isize = 2;
+        // SAFETY: a plain property.
+        let status: isize = unsafe { msg_send![&*service, status] };
+        if on && status == NEEDS_APPROVAL {
+            return Err("turn Captus on in System Settings > General > Login Items".into());
+        }
+        Ok(())
     }
 }
 

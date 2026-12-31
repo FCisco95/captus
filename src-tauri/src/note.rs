@@ -121,11 +121,15 @@ pub async fn note_save(app: AppHandle, id: u64, note: String, strip: Vec<u8>) ->
     if !store.annotate(id, note, strip) {
         return Err("That screenshot is no longer in the queue".into());
     }
-    // What the clipboard holds is the picture without the note.
-    if let Some(shot) = store.get(id) {
-        crate::clipboard::write_image(&app, &shot.image).map_err(|e| format!("Not copied: {e:#}"))?;
-    }
+    // First, so the queue shows the note even when copying fails.
     core::changed(&app);
+    // What the clipboard holds is the picture without the note. With the queue on normal paste,
+    // `queue` copies every shot again; this one alone would take the place of the others.
+    if !crate::config::get(&app).paste.auto_queue {
+        if let Some(shot) = store.get(id) {
+            crate::clipboard::write_image(&app, &shot.image).map_err(|e| format!("Saved, but not copied: {e:#}"))?;
+        }
+    }
     Ok(())
 }
 
