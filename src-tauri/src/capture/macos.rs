@@ -136,6 +136,11 @@ fn shoot(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
 }
 
 fn shoot_once(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
+    let filter = display_filter(screen.id)?;
+    shoot_with(&filter, screen, part)
+}
+
+fn shoot_with(filter: &SCContentFilter, screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
     // The system takes points. Widen to whole ones, then cut to the exact pixels.
     let unit = screen.scale.ceil().max(1.0) as i32;
     let whole = screen.pixels();
@@ -146,7 +151,6 @@ fn shoot_once(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
     let (x1, y1) = (up(x + part.width as i32, whole.width), up(y + part.height as i32, whole.height));
     let wide = Rect::from_corners(whole.x + x0, whole.y + y0, whole.x + x1, whole.y + y1);
 
-    let filter = display_filter(screen.id)?;
     // SAFETY: plain setters.
     let settings = unsafe {
         let settings = SCStreamConfiguration::new();
@@ -157,7 +161,7 @@ fn shoot_once(screen: &Screen, part: Rect) -> anyhow::Result<RgbaImage> {
         settings.setHeight(wide.height as usize);
         settings
     };
-    let image = picture(&filter, &settings)?;
+    let image = picture(filter, &settings)?;
     if wide == part {
         return Ok(image);
     }
@@ -256,6 +260,59 @@ pub fn grab_all() -> anyhow::Result<Vec<(MonitorInfo, RgbaImage)>> {
 }
 
 pub fn grab_rect(rect: Rect) -> anyhow::Result<RgbaImage> {
+    join_screens(rect, shoot)
+}
+
+/// The windows an AI tool must not see: those with one of the words, and all notifications.
+fn unwanted(content: &SCShareableContent, words: &[String]) -> Vec<Retained<SCWindow>> {
+    let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+    // SAFETY: plain reads.
+    let wanted_out = |w: &SCWindow| unsafe {
+        let app = w.owningApplication();
+        let id = app.as_ref().map(|a| a.bundleIdentifier().to_string()).unwrap_or_default();
+        let name = app.map(|a| a.applicationName().to_string()).unwrap_or_default();
+        let title = w.title().map(|t| t.to_string()).unwrap_or_default();
+        id == "com.apple.notificationcenterui" || matches_any(&[&id, &name, &title], &words)
+    };
+    // SAFETY: as above.
+    unsafe { content.windows() }.iter().filter(|w| wanted_out(w)).collect()
+}
+
+/// `words` are lowercase and not empty.
+fn matches_any(texts: &[&str], words: &[String]) -> bool {
+    texts.iter().map(|t| t.to_lowercase()).any(|t| words.iter().any(|w| t.contains(w)))
+}
+
+pub fn matching_windows(words: &[String]) -> anyhow::Result<Vec<u32>> {
+    anyhow::ensure!(mac::permissions::screen(), NO_PERMISSION);
+    // SAFETY: a plain read.
+    Ok(unwanted(&*content()?, words).iter().map(|w| unsafe { w.windowID() }).collect())
+}
+
+pub fn grab_rect_without(rect: Rect, words: &[String]) -> anyhow::Result<RgbaImage> {
+    anyhow::ensure!(mac::permissions::screen(), NO_PERMISSION);
+    let content = content()?;
+    let ordinary = own_windows();
+    let mut out = unwanted(&content, words);
+    // SAFETY: plain reads and constructors, here and below.
+    unsafe {
+        // Captus's own floating panels, as in `display_filter`.
+        out.extend(content.windows().iter().filter(|w| {
+            w.owningApplication().is_some_and(|a| a.processID() == mac::own_pid()) && !ordinary.contains(&w.windowID())
+        }));
+    }
+    let out = NSArray::from_retained_slice(&out);
+    join_screens(rect, |screen, part| {
+        let filter = unsafe {
+            let display = content.displays().iter().find(|d| d.displayID() == screen.id).context("that screen is gone")?;
+            SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &out)
+        };
+        shoot_with(&filter, screen, part)
+    })
+}
+
+/// Take a rectangle that may lie on several screens.
+fn join_screens(rect: Rect, shoot: impl Fn(&Screen, Rect) -> anyhow::Result<RgbaImage>) -> anyhow::Result<RgbaImage> {
     let mut parts = Vec::new();
     let mut desktop = Vec::new();
     for screen in mac::screens()? {
@@ -364,6 +421,32 @@ pub fn targets() -> anyhow::Result<Vec<Target>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_words_match_any_part_of_a_name() {
+        let words = ["telegram".to_string(), "banco".to_string()];
+        assert!(matches_any(&["ru.keepcoder.Telegram", "Telegram", ""], &words));
+        assert!(matches_any(&["com.google.Chrome", "Google Chrome", "Millennium Banco - Contas"], &words));
+        assert!(!matches_any(&["com.google.Chrome", "Google Chrome", "News"], &words));
+        assert!(!matches_any(&["", "", ""], &[]));
+    }
+
+    /// Looks at the screen but saves nothing: it only counts pixels.
+    #[test]
+    #[ignore = "needs Screen Recording and a large window on screen"]
+    fn a_hidden_window_is_not_in_the_picture() {
+        let front = windows().unwrap().into_iter().find(|w| w.width > 800 && w.height > 600).unwrap();
+        let rect = Rect { x: front.x, y: front.y, width: front.width, height: front.height };
+        let window = grab_window(&front).unwrap();
+        let same = |picture: RgbaImage| {
+            let equal = picture.pixels().zip(window.pixels()).filter(|(a, b)| a.0[..3] == b.0[..3]).count();
+            equal * 100 / picture.pixels().len()
+        };
+        let (with, without) = (grab_rect_without(rect, &[]).unwrap(), grab_rect_without(rect, &[front.app]).unwrap());
+        let (with, without) = (same(with), same(without));
+        eprintln!("the window fills {with}% of the picture, {without}% once hidden");
+        assert!(with > 80 && without < 30);
+    }
 
     #[test]
     fn menu_bar_icons_the_dock_and_the_desktop_are_not_windows() {

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "install:mac": "sh scripts/install-mac.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0"

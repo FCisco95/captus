@@ -319,3 +319,11 @@ h1 {
     min-width: 0;
   }
 }
+
+/* A list of words, too long for one line. */
+.input.words {
+  height: auto;
+  padding-block: 8px;
+  line-height: 1.45;
+  resize: none;
+}

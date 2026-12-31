@@ -10,6 +10,8 @@ export interface ShotMeta {
   height: number;
   created_ms: number;
   origin: Origin;
+  /** The user's note, already drawn above the picture. */
+  note: string;
 }
 
 export const queueList = () => invoke<ShotMeta[]>("queue_list");

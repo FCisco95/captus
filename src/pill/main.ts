@@ -61,9 +61,15 @@ function createItem(id: number): HTMLLIElement {
   const li = document.createElement("li");
   li.innerHTML = `
     <button class="thumb" aria-label="Open in the editor"><img alt="" draggable="false" /></button>
+    <button class="note" title="Add a note" aria-label="Add a note">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z" /></svg>
+    </button>
     <button class="remove" title="Remove" aria-label="Remove">&times;</button>`;
   li.querySelector(".thumb")!.addEventListener("click", () => {
     invoke("editor_open", { id }).catch(() => notify("The editor did not open"));
+  });
+  li.querySelector(".note")!.addEventListener("click", () => {
+    invoke("note_open", { id }).catch(() => notify("The note did not open"));
   });
   li.querySelector(".remove")!.addEventListener("click", () => void shotRemove(id));
   return li;
@@ -100,7 +106,8 @@ function render(shots: ShotMeta[]) {
       list.append(li);
       added = true;
     }
-    li.title = `${shot.width} x ${shot.height}, click to edit`;
+    li.title = shot.note || `${shot.width} x ${shot.height}, click to edit`;
+    li.classList.toggle("noted", shot.note !== "");
     // A shot removed in the meantime has no thumbnail to show.
     loadThumb(shot.id, li, generation).catch(() => {});
   }

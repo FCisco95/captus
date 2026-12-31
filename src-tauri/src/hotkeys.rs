@@ -21,6 +21,7 @@ pub(crate) enum Action {
     ClearQueue,
     LastRegion,
     BringBack,
+    Note,
 }
 
 impl Action {
@@ -37,6 +38,7 @@ impl Action {
                 crate::queue::bring_back(app);
                 Ok(())
             }
+            Self::Note => crate::note::open(app, None),
             Self::ClearQueue => {
                 crate::queue::clear(app);
                 Ok(())
@@ -49,7 +51,7 @@ impl Action {
 /// menu events must return at once, and these calls can take a while. Asking again while the same
 /// action is still running does nothing.
 pub(crate) fn run(app: &AppHandle, action: Action, prepare: impl FnOnce() + Send + 'static) {
-    static BUSY: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+    static BUSY: [AtomicBool; 10] = [const { AtomicBool::new(false) }; 10];
     struct Free(&'static AtomicBool);
     impl Drop for Free {
         fn drop(&mut self) {
@@ -109,7 +111,7 @@ static MOUSE: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
 /// The same for mouse buttons that type keys (macOS): modifiers and key code.
 static MOUSE_KEYS: Mutex<Vec<((u8, u16), Action)>> = Mutex::new(Vec::new());
 
-const ACTIONS: [Action; 9] = [
+const ACTIONS: [Action; 10] = [
     Action::Region,
     Action::Fullscreen,
     Action::Text,
@@ -119,6 +121,7 @@ const ACTIONS: [Action; 9] = [
     Action::ClearQueue,
     Action::LastRegion,
     Action::BringBack,
+    Action::Note,
 ];
 
 fn mouse_action(button: u8) -> Option<Action> {
@@ -157,6 +160,7 @@ fn plan(keys: &Hotkeys) -> Vec<Planned> {
         ("text", Action::Text, &keys.text),
         ("last_region", Action::LastRegion, &keys.last_region),
         ("bring_back", Action::BringBack, &keys.bring_back),
+        ("note", Action::Note, &keys.note),
     ]
     .into_iter()
     .map(|(name, action, text)| {
@@ -221,6 +225,7 @@ fn register(app: &AppHandle, keys: &Hotkeys) {
         ("mouse_clear_queue", Action::ClearQueue, &keys.mouse_clear_queue),
         ("mouse_last_region", Action::LastRegion, &keys.mouse_last_region),
         ("mouse_bring_back", Action::BringBack, &keys.mouse_bring_back),
+        ("mouse_note", Action::Note, &keys.mouse_note),
     ];
     let mut map = [0u8; 3];
     for (_, action, value) in &mouse {
@@ -354,7 +359,8 @@ mod input {
             let queue_app = app_for_queue;
             std::thread::spawn(move || {
                 for () in pastes {
-                    crate::queue::user_pasted(&queue_app);
+                    // The hook skips keys that programs send.
+                    crate::queue::user_pasted(&queue_app, false);
                 }
             });
             let (ready, hooked) = channel();
@@ -499,7 +505,8 @@ mod input {
         Pressed(Action),
         /// A mouse button that types keys was pressed while the settings window records.
         Recorded(String),
-        Pasted,
+        /// True when another program pressed the keys.
+        Pasted(bool),
     }
 
     static FOUND: OnceLock<Sender<Found>> = OnceLock::new();
@@ -544,8 +551,8 @@ mod input {
 
     fn on_key(key: Key) -> bool {
         match key {
-            Key::Paste => {
-                tell(Found::Pasted);
+            Key::Paste { by_program } => {
+                tell(Found::Pasted(by_program));
                 false
             }
             // Esc ends a scrolling capture, and stays with Captus instead of reaching the page.
@@ -573,7 +580,7 @@ mod input {
                         Found::Recorded(value) => {
                             let _ = handle.emit("mouse-recorded", value);
                         }
-                        Found::Pasted => crate::queue::user_pasted(&handle),
+                        Found::Pasted(by_program) => crate::queue::user_pasted(&handle, by_program),
                     }
                 }
             });
@@ -597,7 +604,7 @@ mod tests {
 
     #[test]
     fn the_default_shortcuts_all_parse_and_differ() {
-        assert_eq!(states(&Hotkeys::default()), vec![None; 9]);
+        assert_eq!(states(&Hotkeys::default()), vec![None; 10]);
     }
 
     #[test]
@@ -610,7 +617,7 @@ mod tests {
         };
         assert_eq!(
             states(&keys),
-            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None, None]
+            vec![Some(State::Off), Some(State::Invalid), None, Some(State::Duplicate), None, None, None, None, None, None]
         );
     }
 

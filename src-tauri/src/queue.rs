@@ -8,7 +8,7 @@ use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(windows)]
 use tauri::{PhysicalPosition, PhysicalSize};
@@ -122,6 +122,44 @@ pub fn pill_drag(window: WebviewWindow) {
     native::drag(&window);
 }
 
+/// A program that pastes this soon after filling the clipboard only borrowed it. Text the user
+/// copied earlier stays.
+const BORROWED: Duration = Duration::from_millis(1200);
+/// The clipboard state `watch` saw last, and since when.
+static SEEN: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// How long the clipboard has held what it holds, to about a third of a second.
+fn clipboard_age() -> Duration {
+    let now = crate::clipboard::sequence();
+    match *SEEN.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((sequence, since)) if sequence == now => since.elapsed(),
+        _ => Duration::ZERO,
+    }
+}
+
+/// Put the queue back on the clipboard once the program that borrowed it is done.
+fn put_back(app: &AppHandle) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        const QUIET: Duration = Duration::from_millis(700);
+        let start = Instant::now();
+        let (mut state, mut since) = (crate::clipboard::sequence(), Instant::now());
+        while since.elapsed() < QUIET && start.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(40));
+            let now = crate::clipboard::sequence();
+            if now != state {
+                (state, since) = (now, Instant::now());
+            }
+        }
+        WAITING.store(false, Ordering::SeqCst);
+        auto_copy(&app);
+    });
+}
+
 /// The clipboard state after the last automatic copy, and the shots that copy held.
 static AUTO: Mutex<(u32, Vec<u64>)> = Mutex::new((0, Vec::new()));
 
@@ -162,13 +200,27 @@ fn auto_copy(app: &AppHandle) {
 
 /// The user pressed their own paste shortcut. If the clipboard still holds the queue Captus put
 /// there, those shots are now pasted: drop them, so the next capture starts a new batch.
-pub fn user_pasted(app: &AppHandle) {
+///
+/// Dictation apps paste too: they put their text on the clipboard, press the keys, and put back
+/// what was there before, but only if that was text. So after such a paste the queue goes back on.
+pub fn user_pasted(app: &AppHandle, by_program: bool) {
     if !crate::config::get(app).paste.auto_queue {
         return;
     }
     let ids = {
         let mut auto = AUTO.lock().unwrap_or_else(|e| e.into_inner());
-        if auto.1.is_empty() || auto.0 != crate::clipboard::sequence() {
+        if auto.1.is_empty() {
+            return;
+        }
+        if auto.0 != crate::clipboard::sequence() {
+            drop(auto);
+            if by_program && clipboard_age() < BORROWED {
+                put_back(app);
+            }
+            return;
+        }
+        // Into a window of Captus, such as a note: the shots are still to be pasted.
+        if app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false)) {
             return;
         }
         std::mem::take(&mut auto.1)
@@ -437,6 +489,12 @@ fn watch(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_millis(300));
             native::remember_foreground();
+            let now = crate::clipboard::sequence();
+            let mut last = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|(sequence, _)| sequence != now) {
+                *last = Some((now, Instant::now()));
+            }
+            drop(last);
             if !crate::config::get(&app).paste.watch_clipboard {
                 // What was copied while it was off is never picked up later.
                 seen = crate::clipboard::sequence();
@@ -596,7 +654,7 @@ mod tests {
 
     fn shot(width: u32, height: u32, grey: u8) -> Shot {
         let image = RgbaImage::from_pixel(width, height, Rgba([grey, grey, grey, 255]));
-        Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region }
+        Shot { id: 1, image: Arc::new(image), created_ms: 0, origin: Origin::Region, note: String::new(), plain: None }
     }
 
     #[test]

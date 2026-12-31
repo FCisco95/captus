@@ -212,6 +212,18 @@ pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
     platform::windows()
 }
 
+/// The numbers of the windows whose app, app identifier or title holds one of these words.
+#[cfg(target_os = "macos")]
+pub fn matching_windows(words: &[String]) -> anyhow::Result<Vec<u32>> {
+    platform::matching_windows(words)
+}
+
+/// As `grab_rect`, but as if those windows and the notifications were not there.
+#[cfg(target_os = "macos")]
+pub fn grab_rect_without(rect: Rect, words: &[String]) -> anyhow::Result<RgbaImage> {
+    platform::grab_rect_without(rect, words)
+}
+
 /// One window by itself, also where another window covers it.
 #[cfg(target_os = "macos")]
 pub fn grab_window(window: &WindowInfo) -> anyhow::Result<RgbaImage> {

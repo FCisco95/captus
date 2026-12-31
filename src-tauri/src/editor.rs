@@ -5,8 +5,6 @@
 //! webview. Rust remembers which shot was asked for. The webview draws and sends back a PNG.
 
 use std::borrow::Cow;
-use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -129,7 +127,6 @@ pub async fn editor_open(app: AppHandle, id: u64) -> Result<(), String> {
     open(&app, id).map_err(|e| format!("{e:#}"))
 }
 
-/// The shot the window should be showing, for a webview that has only just loaded.
 /// The page hides its own window; then the keyboard goes back to the app the user was in.
 #[tauri::command]
 pub fn editor_closed() {
@@ -137,6 +134,7 @@ pub fn editor_closed() {
     crate::mac::return_front();
 }
 
+/// The shot the window should be showing, for a webview that has only just loaded.
 #[tauri::command]
 pub fn editor_current() -> Option<u64> {
     Some(WANTED.load(Ordering::SeqCst)).filter(|&id| id != 0)
@@ -181,11 +179,10 @@ pub async fn editor_export(app: AppHandle, request: Request<'_>) -> Result<Strin
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("The image did not arrive as a PNG".into());
     }
-    let save_dir = crate::config::get(&app).after_capture.save_dir;
-    let dir = export_dir(&save_dir, app.path().picture_dir().ok())
-        .ok_or("Could not find the Pictures folder. Set a save folder in settings.")?;
+    let dir = crate::library::dir(&app).map_err(|e| format!("{e:#}"))?;
     let taken_ms = core::store(&app).get(id).map_or_else(core::now_ms, |shot| shot.created_ms);
-    write_new(&dir, local_time(taken_ms), &png)
+    // Saved on purpose, so it is never cleaned up.
+    crate::library::write_new(&dir, crate::library::local_time(taken_ms), true, &png)
         .map(|path| path.display().to_string())
         .map_err(|e| format!("Could not write the file: {e}"))
 }
@@ -209,99 +206,15 @@ fn body<'a>(request: &'a Request<'_>) -> Result<Cow<'a, [u8]>, String> {
     }
 }
 
-fn decode(png: &[u8]) -> Result<RgbaImage, String> {
+pub(crate) fn decode(png: &[u8]) -> Result<RgbaImage, String> {
     image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map(|image| image.to_rgba8())
         .map_err(|e| format!("Could not read the image: {e}"))
 }
 
-/// The configured save folder, or Pictures/Captus when none is set.
-pub(crate) fn export_dir(save_dir: &str, pictures: Option<PathBuf>) -> Option<PathBuf> {
-    match save_dir.trim() {
-        "" => pictures.map(|p| p.join("Captus")),
-        dir => Some(PathBuf::from(dir)),
-    }
-}
-
-pub(crate) fn local_time(ms: i64) -> chrono::NaiveDateTime {
-    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&chrono::Local).naive_local()
-}
-
-/// "Captus 2026-12-30 14.05.33.png", then "... (2).png" for the next one with the same time.
-fn export_name(taken: chrono::NaiveDateTime, attempt: u32) -> String {
-    let stamp = taken.format("%Y-%m-%d %H.%M.%S");
-    match attempt {
-        0 | 1 => format!("Captus {stamp}.png"),
-        n => format!("Captus {stamp} ({n}).png"),
-    }
-}
-
-/// The newest saved shots in a folder, newest first. Only files Captus named.
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn saved(dir: &Path, count: usize) -> Vec<PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|f| {
-            let name = f.file_name().to_string_lossy().to_string();
-            name.starts_with("Captus ") && name.ends_with(".png")
-        })
-        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
-        .collect();
-    files.sort_by(|a, b| b.cmp(a));
-    files.into_iter().take(count).map(|(_, path)| path).collect()
-}
-
-/// Write to the first free name. Never overwrites a file.
-pub(crate) fn write_new(dir: &Path, taken: chrono::NaiveDateTime, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    for attempt in 1..1000 {
-        let path = dir.join(export_name(taken, attempt));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::ErrorKind::AlreadyExists.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn at() -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_opt(3, 4, 5).unwrap()
-    }
-
-    #[test]
-    fn export_names_sort_by_time_and_count_repeats() {
-        assert_eq!(export_name(at(), 1), "Captus 2026-01-02 03.04.05.png");
-        assert_eq!(export_name(at(), 2), "Captus 2026-01-02 03.04.05 (2).png");
-    }
-
-    #[test]
-    fn export_goes_to_the_save_folder_or_pictures() {
-        let pictures = Some(PathBuf::from("Pictures"));
-        assert_eq!(export_dir("  ", pictures.clone()), Some(Path::new("Pictures").join("Captus")));
-        assert_eq!(export_dir("shots", pictures), Some(PathBuf::from("shots")));
-        assert_eq!(export_dir("", None), None);
-    }
-
-    #[test]
-    fn export_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!("captus-export-test-{}", std::process::id()));
-        let first = write_new(&dir, at(), b"one").unwrap();
-        let second = write_new(&dir, at(), b"two").unwrap();
-        assert_ne!(first, second);
-        assert_eq!(std::fs::read(&first).unwrap(), b"one");
-        assert_eq!(std::fs::read(&second).unwrap(), b"two");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn window_fits_the_image_inside_the_work_area() {

@@ -7,8 +7,10 @@ pub mod config;
 pub mod core;
 pub mod editor;
 pub mod hotkeys;
+pub mod library;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
+pub mod note;
 pub mod ocr;
 pub mod overlay;
 pub mod queue;
@@ -50,7 +52,7 @@ pub fn run() {
             let handle = app.handle().clone();
             app.manage(config::ConfigState(std::sync::Mutex::new(config::load(&handle))));
             // Each module starts itself. A module that fails to start is logged and the rest go on.
-            let starts: [(&str, fn(&tauri::AppHandle) -> anyhow::Result<()>); 8] = [
+            let starts: [(&str, fn(&tauri::AppHandle) -> anyhow::Result<()>); 10] = [
                 ("tray", tray::init),
                 ("hotkeys", hotkeys::init),
                 ("overlay", overlay::init),
@@ -59,6 +61,8 @@ pub fn run() {
                 ("recording", recording::init),
                 ("ocr", ocr::init),
                 ("agent", agent::init),
+                ("library", library::init),
+                ("note", note::init),
             ];
             for (name, start) in starts {
                 if let Err(e) = start(&handle) {
@@ -99,6 +103,11 @@ pub fn run() {
             editor::editor_save,
             editor::editor_copy,
             editor::editor_export,
+            // [commands:note] note.rs
+            note::note_open,
+            note::note_current,
+            note::note_save,
+            note::note_closed,
             // [commands:shell] tray.rs and hotkeys.rs
             hotkeys::hotkey_status,
             hotkeys::hotkeys_pause,

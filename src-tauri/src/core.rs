@@ -27,6 +27,10 @@ pub struct Shot {
     pub image: Arc<RgbaImage>,
     pub created_ms: i64,
     pub origin: Origin,
+    /// The user's note, which is also drawn above the picture in `image`.
+    pub note: String,
+    /// The picture without the note. None when there is no note.
+    pub plain: Option<Arc<RgbaImage>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -36,11 +40,12 @@ pub struct ShotMeta {
     pub height: u32,
     pub created_ms: i64,
     pub origin: Origin,
+    pub note: String,
 }
 
 impl From<&Shot> for ShotMeta {
     fn from(s: &Shot) -> Self {
-        Self { id: s.id, width: s.image.width(), height: s.image.height(), created_ms: s.created_ms, origin: s.origin }
+        Self { id: s.id, width: s.image.width(), height: s.image.height(), created_ms: s.created_ms, origin: s.origin, note: s.note.clone() }
     }
 }
 
@@ -68,7 +73,7 @@ impl Store {
 
     pub fn add(&self, image: RgbaImage, origin: Origin) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        self.lock().push(Shot { id, image: Arc::new(image), created_ms: now_ms(), origin });
+        self.lock().push(Shot { id, image: Arc::new(image), created_ms: now_ms(), origin, note: String::new(), plain: None });
         id
     }
 
@@ -81,6 +86,27 @@ impl Store {
         match self.lock().iter_mut().find(|s| s.id == id) {
             Some(shot) => {
                 shot.image = Arc::new(image);
+                // Whatever note it had is part of these pixels now.
+                shot.note.clear();
+                shot.plain = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Put a note on a shot, in place of an earlier one. No strip takes it away. False if the shot
+    /// is gone.
+    pub fn annotate(&self, id: u64, note: String, strip: Option<RgbaImage>) -> bool {
+        let Some(shot) = self.get(id) else { return false };
+        let plain = shot.plain.unwrap_or(shot.image);
+        let (image, note, plain) = match strip {
+            Some(strip) => (Arc::new(above(&strip, &plain)), note, Some(plain)),
+            None => (plain, String::new(), None),
+        };
+        match self.lock().iter_mut().find(|s| s.id == id) {
+            Some(shot) => {
+                (shot.image, shot.note, shot.plain) = (image, note, plain);
                 true
             }
             None => false,
@@ -134,7 +160,7 @@ impl Store {
             .iter()
             .filter_map(|p| {
                 let image = image::load_from_memory_with_format(&p.png, image::ImageFormat::Png).ok()?.to_rgba8();
-                Some(Shot { id: p.id, image: Arc::new(image), created_ms: p.created_ms, origin: p.origin })
+                Some(Shot { id: p.id, image: Arc::new(image), created_ms: p.created_ms, origin: p.origin, note: String::new(), plain: None })
             })
             .collect();
         let count = back.len();
@@ -157,6 +183,16 @@ impl Store {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// One picture above the other. The strip can be the wider one: a tiny shot still gets a readable
+/// note.
+fn above(strip: &RgbaImage, picture: &RgbaImage) -> RgbaImage {
+    let size = (strip.width().max(picture.width()), strip.height() + picture.height());
+    let mut out = RgbaImage::from_pixel(size.0, size.1, image::Rgba([255; 4]));
+    image::imageops::replace(&mut out, strip, 0, 0);
+    image::imageops::replace(&mut out, picture, 0, strip.height().into());
+    out
 }
 
 pub fn now_ms() -> i64 {
@@ -191,8 +227,8 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
         std::thread::spawn(move || {
             let dir = std::path::PathBuf::from(save_dir);
             // The same names as files saved from the editor.
-            let taken = crate::editor::local_time(now_ms());
-            let saved = png_bytes(&copy).and_then(|png| Ok(crate::editor::write_new(&dir, taken, &png)?));
+            let taken = crate::library::local_time(now_ms());
+            let saved = png_bytes(&copy).and_then(|png| Ok(crate::library::write_new(&dir, taken, false, &png)?));
             if let Err(e) = saved {
                 log::warn!("saving the capture failed: {e:#}");
             }
@@ -203,6 +239,11 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, origin: Origin) -> u64 {
     if config.after_capture.open_editor && matches!(origin, Origin::Region | Origin::Window | Origin::Fullscreen) {
         if let Err(e) = crate::editor::open(app, id) {
             log::warn!("open editor failed: {e:#}");
+        }
+    }
+    if config.after_capture.ask_note && matches!(origin, Origin::Region | Origin::Window | Origin::Fullscreen) {
+        if let Err(e) = crate::note::open(app, Some(id)) {
+            log::warn!("open note failed: {e:#}");
         }
     }
     id
@@ -242,6 +283,24 @@ pub fn shot_png(app: AppHandle, id: u64) -> Result<tauri::ipc::Response, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_goes_above_the_picture_and_comes_off_again() {
+        let store = Store::default();
+        let id = store.add(RgbaImage::from_pixel(4, 3, image::Rgba([9, 9, 9, 255])), Origin::Region);
+        let strip = |height| RgbaImage::from_pixel(6, height, image::Rgba([1, 2, 3, 255]));
+        assert!(store.annotate(id, "first".into(), Some(strip(2))));
+        assert!(store.annotate(id, "second".into(), Some(strip(5))));
+        let shot = store.get(id).unwrap();
+        assert_eq!((shot.image.dimensions(), shot.note.as_str()), ((6, 8), "second"));
+        assert_eq!(shot.image.get_pixel(0, 4).0, [1, 2, 3, 255]);
+        assert_eq!(shot.image.get_pixel(3, 5).0, [9, 9, 9, 255]);
+        assert_eq!(shot.image.get_pixel(5, 5).0, [255; 4]);
+        assert!(store.annotate(id, String::new(), None));
+        let shot = store.get(id).unwrap();
+        assert_eq!((shot.image.dimensions(), shot.note.as_str()), ((4, 3), ""));
+        assert!(!store.annotate(id + 1, "gone".into(), None));
+    }
 
     #[test]
     fn store_keeps_order_and_replaces_in_place() {

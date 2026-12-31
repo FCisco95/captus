@@ -36,6 +36,8 @@ Each area has one owner. Edit only your own files. The scaffold owns `core.rs`, 
 | editor | `editor.rs` | `src/editor/`, `editor.html` | `editor` |
 | shell | `tray.rs`, `hotkeys.rs`, `config.rs` | `src/settings/`, `settings.html` | `settings` |
 | agent | `agent.rs`: the `captus` command and its socket (macOS) | | |
+| library | `library.rs`: saved shots, their names, and old ones to the Trash | | |
+| note | `note.rs`: a line of text above a shot | `src/note/`, `note.html` | `note` |
 | recording | `recording.rs`, `ocr.rs` | `src/recorder/`, `recorder.html` | `recorder` |
 
 Shared files, and the only way to touch them:
@@ -65,6 +67,10 @@ These functions already exist as stubs. Keep the signatures; fill in the bodies.
 | `hotkeys::apply(app, &config)` | shell | config |
 
 Events: `queue-changed` (payload `ShotMeta[]`), `config-changed` (payload the config). Frontend calls shared by all windows are in `src/shared/api.ts`. A window calls its own area's commands, plus the shared ones.
+
+A dictation app also pastes: it fills the clipboard, presses Cmd+V, and may lose the shots that were there. `queue::user_pasted` tells such a paste by the process that sent it and puts the queue back on the clipboard. On Windows the key hook ignores keys sent by programs.
+
+Old saved shots go to the Trash only if they carry the plain automatic name. "Captus kept ..." and renamed files stay. `agent.rs` leaves out windows on the user's list with `capture::grab_rect_without`; the user's own captures never do.
 
 Coordinates are always physical pixels of the virtual desktop (`capture::Rect`). Convert to logical pixels only at the window edge.
 

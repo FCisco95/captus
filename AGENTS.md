@@ -13,6 +13,7 @@ Captus: screenshot, queue and paste tool for Windows and macOS (Tauri 2, Rust, T
 - Run it: `npm run tauri dev`.
 - Check the frontend: `npm run build`. Check Rust: `cargo check` and `cargo test --lib` in `src-tauri`.
 - The installed Rust is 1.94. New crates must resolve for it: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo check`.
+- Install on the Mac: `npm run install:mac` (build, sign, replace, start).
 - Nothing gates a push, so run the checks yourself.
 
 ## Where things are

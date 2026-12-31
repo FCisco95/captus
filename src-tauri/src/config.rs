@@ -33,6 +33,7 @@ pub struct Hotkeys {
     pub text: String,
     pub last_region: String,
     pub bring_back: String,
+    pub note: String,
     pub mouse_region: String,
     pub mouse_paste_queue: String,
     pub mouse_fullscreen: String,
@@ -42,6 +43,7 @@ pub struct Hotkeys {
     pub mouse_text: String,
     pub mouse_last_region: String,
     pub mouse_bring_back: String,
+    pub mouse_note: String,
 }
 
 impl Default for Hotkeys {
@@ -56,6 +58,7 @@ impl Default for Hotkeys {
             text: "Ctrl+Alt+T".into(),
             last_region: "Ctrl+Alt+L".into(),
             bring_back: "Ctrl+Alt+B".into(),
+            note: "Ctrl+Alt+N".into(),
             mouse_region: "X2".into(),
             mouse_paste_queue: String::new(),
             mouse_fullscreen: String::new(),
@@ -65,6 +68,7 @@ impl Default for Hotkeys {
             mouse_text: String::new(),
             mouse_last_region: String::new(),
             mouse_bring_back: String::new(),
+            mouse_note: String::new(),
         }
     }
 }
@@ -78,11 +82,15 @@ pub struct AfterCapture {
     pub open_editor: bool,
     /// Also save each capture as a PNG in this folder. Empty means never save.
     pub save_dir: String,
+    /// Move those files to the Trash after this many days. 0 keeps them.
+    pub keep_days: u32,
+    /// Ask for a note after each capture.
+    pub ask_note: bool,
 }
 
 impl Default for AfterCapture {
     fn default() -> Self {
-        Self { copy: true, open_editor: false, save_dir: String::new() }
+        Self { copy: true, open_editor: false, save_dir: String::new(), keep_days: 0, ask_note: false }
     }
 }
 
@@ -176,10 +184,24 @@ impl Default for Capture {
 
 /// Screenshots for an AI tool, on the command line (`agent.rs`). Off unless the user says so: it
 /// lets any program of this user see the screen through Captus.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Agent {
     pub allow: bool,
+    /// Windows left out of every picture the command takes: words from the name of the app, its
+    /// identifier or the window title. What the user captures is never changed.
+    pub hidden: Vec<String>,
+}
+
+impl Default for Agent {
+    fn default() -> Self {
+        let hidden = [
+            "1Password", "Bitwarden", "Dashlane", "KeePass", "LastPass", "Proton Pass", "Passwords", "Keychain",
+            "Authenticator", "Ledger", "MetaMask", "Phantom", "Solflare", "Bank", "Banco", "Telegram", "WhatsApp",
+            "Signal", "Messages",
+        ];
+        Self { allow: false, hidden: hidden.map(String::from).to_vec() }
+    }
 }
 
 impl Default for Config {
@@ -211,6 +233,7 @@ impl Config {
             &mut keys.mouse_text,
             &mut keys.mouse_last_region,
             &mut keys.mouse_bring_back,
+            &mut keys.mouse_note,
         ] {
             let known = matches!(button.as_str(), "X1" | "X2") || mouse_key(button).is_some();
             if !known || used.contains(button) {

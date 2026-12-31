@@ -31,6 +31,7 @@ captus: screenshots for the command line. Captus must be running, with
                                  --take also empties the queue
   captus saved [count]           print the newest saved shots (default 5)
   captus windows                 list the windows on screen
+  captus status                  print how many shots wait in the queue
 
 What (default: the whole screen with the pointer):
   --window <words>               the front window whose app or title holds these words
@@ -40,7 +41,9 @@ What (default: the whole screen with the pointer):
 Options:
   --out <file>                   write the PNG there instead of a temporary file (gone in a day)
   --keep                         keep it with the user's saved shots
-  --full                         do not shrink it to 2000 pixels";
+  --full                         do not shrink it to 2000 pixels
+
+Windows on the \"Never show Claude\" list in the settings are left out of every picture.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +63,7 @@ enum Request {
     Queue { take: bool, full: bool },
     Saved { count: usize },
     Windows,
+    Status,
 }
 
 /// The lines to print, or what went wrong.
@@ -102,6 +106,7 @@ fn parse(args: &[String]) -> Result<(Request, Option<PathBuf>), String> {
             count: words.first().map_or(Ok(5), |n| n.parse()).map_err(|_| "saved needs a number")?,
         },
         Some("windows") => Request::Windows,
+        Some("status") => Request::Status,
         _ => return Err("unknown command".into()),
     };
     let takes_words = matches!(request, Request::Ask { .. } | Request::Saved { .. });
@@ -127,7 +132,7 @@ pub fn command() -> Option<i32> {
             println!("{HELP}");
             return Some(0);
         }
-        Some("shot" | "text" | "ask" | "queue" | "saved" | "windows") => {}
+        Some("shot" | "text" | "ask" | "queue" | "saved" | "windows" | "status") => {}
         // Anything else a system may add when it opens an app.
         _ => return None,
     }
@@ -175,7 +180,7 @@ mod unix {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use tauri::{AppHandle, Listener, Manager};
+    use tauri::{AppHandle, Listener};
 
     /// Goes up when the setting changes. A listener of an older count stops.
     static ROUND: AtomicU64 = AtomicU64::new(0);
@@ -291,15 +296,26 @@ mod unix {
                 }
                 Ok(paths)
             }
-            Request::Saved { count } => Ok(crate::editor::saved(&library(app)?, count)
+            Request::Saved { count } => Ok(crate::library::newest(&crate::library::dir(app)?, count)
                 .into_iter()
                 .map(|path| path.display().to_string())
                 .collect()),
-            Request::Windows => Ok(capture::windows()?
+            Request::Status => Ok(vec![crate::core::store(app).len().to_string()]),
+            Request::Windows => Ok(shown(app)?
                 .iter()
                 .map(|w| format!("{},{},{},{}  {}  {}", w.x, w.y, w.width, w.height, w.app, w.title.replace('\n', " ")))
                 .collect()),
         }
+    }
+
+    fn hidden(app: &AppHandle) -> Vec<String> {
+        crate::config::get(app).agent.hidden
+    }
+
+    /// The windows on screen, without those the user keeps from AI tools.
+    fn shown(app: &AppHandle) -> anyhow::Result<Vec<WindowInfo>> {
+        let ids = capture::matching_windows(&hidden(app))?;
+        Ok(capture::windows()?.into_iter().filter(|w| !ids.contains(&w.id)).collect())
     }
 
     fn take(app: &AppHandle, what: &What) -> anyhow::Result<image::RgbaImage> {
@@ -308,26 +324,23 @@ mod unix {
                 let (x, y) = crate::overlay::pointer(app)?;
                 let monitors = capture::monitors()?;
                 let screen = monitors.iter().find(|m| m.rect().contains(x, y)).or(monitors.first());
-                capture::grab_monitor(screen.context("no screen found")?.id)
+                capture::grab_rect_without(screen.context("no screen found")?.rect(), &hidden(app))
             }
             What::Window(words) => {
-                let windows = capture::windows()?;
-                let window = find(&windows, words)
-                    .with_context(|| format!("no window on screen matches \"{words}\". See: captus windows"))?;
+                let windows = shown(app)?;
+                let window = find(&windows, words).with_context(|| {
+                    format!("no window on screen matches \"{words}\", or the user has hidden it from you. See: captus windows")
+                })?;
                 capture::grab_window(window)
             }
             What::Region(x, y, width, height) => {
-                capture::grab_rect(Rect { x: *x, y: *y, width: *width, height: *height })
+                capture::grab_rect_without(Rect { x: *x, y: *y, width: *width, height: *height }, &hidden(app))
             }
             What::Last => {
-                capture::grab_rect(crate::overlay::last_region(app).context("the user has not selected an area yet")?)
+                let rect = crate::overlay::last_region(app).context("the user has not selected an area yet")?;
+                capture::grab_rect_without(rect, &hidden(app))
             }
         }
-    }
-
-    fn library(app: &AppHandle) -> anyhow::Result<PathBuf> {
-        let dir = crate::config::get(app).after_capture.save_dir;
-        crate::editor::export_dir(&dir, app.path().picture_dir().ok()).context("no Pictures folder")
     }
 
     fn folder() -> PathBuf {
@@ -346,9 +359,9 @@ mod unix {
             &small
         };
         let png = crate::core::png_bytes(image)?;
-        let dir = if keep { library(app)? } else { private(&folder())? };
-        let taken = crate::editor::local_time(crate::core::now_ms());
-        Ok(crate::editor::write_new(&dir, taken, &png)?.display().to_string())
+        let dir = if keep { crate::library::dir(app)? } else { private(&folder())? };
+        let taken = crate::library::local_time(crate::core::now_ms());
+        Ok(crate::library::write_new(&dir, taken, keep, &png)?.display().to_string())
     }
 
     fn private(dir: &Path) -> anyhow::Result<PathBuf> {
@@ -384,6 +397,7 @@ mod tests {
         assert_eq!(read("shot --last --out a.png").unwrap(), (shot(What::Last), Some("a.png".into())));
         assert_eq!(read("shot --region -10,5,300,200").unwrap().0, shot(What::Region(-10, 5, 300, 200)));
         assert_eq!(read("shot --window Safari").unwrap().0, shot(What::Window("Safari".into())));
+        assert_eq!(read("status").unwrap().0, Request::Status);
         assert_eq!(read("saved").unwrap().0, Request::Saved { count: 5 });
         assert_eq!(read("saved 2").unwrap().0, Request::Saved { count: 2 });
         let ask = Request::Ask { message: "the broken button".into(), keep: true, full: false };

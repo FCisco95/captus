@@ -11,10 +11,11 @@ Site: https://fcisco95.github.io/captus/
 - **Region capture.** The screen freezes, the window or panel under the pointer lights up, or you drag your own area. A magnifier and guide lines help with exact edges.
 - **Queue.** Every capture joins a queue. Your normal paste sends the whole queue, as a list of files, one after another, or one stitched picture.
 - **Scrolling capture.** Pick an area and Captus scrolls it and joins the frames. Long results are cut into page-sized pieces so an AI can still read them.
+- **Notes.** Type or dictate a line for a shot. It arrives as part of the picture, so any app or AI reads both.
 - **Editor.** Arrows, shapes, pen, highlighter, text, numbered steps, blur, pixelate, crop, undo.
 - **Recording.** Record an area to MP4 or GIF (on Windows both need ffmpeg on PATH; on a Mac only GIF does).
 - **Text capture.** Read the text in an area with the recogniser built into Windows or macOS.
-- **Screenshots for Claude (Mac).** Turn it on in the settings, and tools such as Claude Code can run `captus shot --window Safari`, read text, fetch your queue, or ask you to point at something. Link the command once: `ln -s /Applications/Captus.app/Contents/MacOS/captus ~/.local/bin/captus`.
+- **Screenshots for Claude (Mac).** Turn it on in the settings, and tools such as Claude Code can run `captus shot --window Safari`, read text, fetch your queue, or ask you to point at something. Windows on a list you control, such as password managers and chat apps, are left out of those pictures. Link the command once: `ln -s /Applications/Captus.app/Contents/MacOS/captus ~/.local/bin/captus`.
 - **Your shortcuts.** Every action takes a key combination or a mouse side button.
 
 ## Privacy
@@ -35,6 +36,6 @@ npm run tauri build -- --no-bundle       # Windows
 npm run tauri build -- --bundles app     # macOS 14 or newer
 ```
 
-The program lands in `src-tauri/target/release/` (on a Mac in `bundle/macos/` there). macOS asks for two permissions, Screen Recording and Accessibility; the settings window explains both. For development use `npm run tauri dev`.
+The program lands in `src-tauri/target/release/` (on a Mac in `bundle/macos/` there). On a Mac, `npm run install:mac` does all of it: build, sign with your own certificate, put it in Applications and start it. macOS asks for two permissions, Screen Recording and Accessibility; the settings window explains both. For development use `npm run tauri dev`.
 
 Engineering notes: `docs/ARCHITECTURE.md` and `docs/HANDOFF.md`.

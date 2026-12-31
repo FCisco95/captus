@@ -23,7 +23,8 @@ const STEP: i32 = 60;
 // ---- noticing
 
 pub enum Key {
-    Paste,
+    /// `by_program`: another program sent the keys, such as a dictation app.
+    Paste { by_program: bool },
     Escape,
 }
 
@@ -131,7 +132,10 @@ unsafe extern "C-unwind" fn event(
         match code {
             _ if (watcher.typed)(modifiers(CGEvent::flags(event)), code, held, &from_mouse) => true,
             KEY_ESC => (watcher.key)(Key::Escape),
-            KEY_V if is_paste(CGEvent::flags(event)) => (watcher.key)(Key::Paste),
+            KEY_V if is_paste(CGEvent::flags(event)) => {
+                // Real keys come from no process.
+                (watcher.key)(Key::Paste { by_program: field(CGEventField::EventSourceUnixProcessID) != 0 })
+            }
             _ => false,
         }
     } else {

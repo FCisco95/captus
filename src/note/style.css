@@ -1,0 +1,86 @@
+/* The note window. Its size is in src-tauri/src/note.rs. */
+@import "../shared/ui.css";
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  color: var(--text-primary);
+  font: var(--text-sm) / 1.4 var(--font-ui);
+  background: var(--bg-card);
+}
+
+main {
+  display: flex;
+  gap: 12px;
+  height: 100%;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+}
+
+.shot {
+  flex: none;
+  width: 132px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.shot img {
+  display: block;
+  width: 132px;
+  height: 96px;
+  margin-bottom: 6px;
+  object-fit: contain;
+  background: var(--bg-inset);
+  border-radius: var(--radius-sm);
+}
+
+.shot img:not([src]) {
+  visibility: hidden;
+}
+
+.write {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+textarea {
+  height: 96px;
+  padding: 8px 10px;
+  color: inherit;
+  font: var(--text-base) / 1.4 var(--font-ui);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  outline: none;
+  resize: none;
+}
+
+textarea:focus {
+  border-color: var(--accent);
+}
+
+p {
+  margin-top: 6px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+p.error {
+  color: var(--danger);
+}

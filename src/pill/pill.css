@@ -237,6 +237,44 @@ button:focus-visible {
   border-color: var(--danger);
 }
 
+.note {
+  position: absolute;
+  z-index: 1;
+  bottom: 4px;
+  left: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  background: color-mix(in srgb, var(--bg-window) 88%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.note svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+}
+
+.shots li:hover .note,
+.note:focus-visible,
+.noted .note {
+  opacity: 1;
+}
+
+.note:hover,
+.noted .note {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 /* Small view: only the number of shots, as a badge. Click it to open the queue again. */
 #count {
   display: none;

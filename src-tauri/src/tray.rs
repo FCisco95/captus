@@ -27,6 +27,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let clear = item("clear", "Clear queue")?;
     let back = item("bring_back", "Bring back last shots")?;
     let saved = item("saved", "Open saved shots")?;
+    let note = item("note", "Add a note to the last shot")?;
     let settings = item("settings", "Settings")?;
     let quit_item = item("quit", "Quit")?;
     let line_a = PredefinedMenuItem::separator(app)?;
@@ -35,8 +36,8 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
     let now = crate::config::get(app).paste;
     let auto = CheckMenuItem::with_id(app, "auto", "Queue on normal paste", true, now.auto_queue, None::<&str>)?;
     let pill = CheckMenuItem::with_id(app, "pill", "Show the queue", true, now.pill != PillView::Hidden, None::<&str>)?;
-    let items: [&dyn IsMenuItem<tauri::Wry>; 17] = [
-        &region, &last, &fullscreen, &scroll, &text, &record, &line_a, &paste, &back, &clear, &saved, &line_b, &auto, &pill, &line_c, &settings,
+    let items: [&dyn IsMenuItem<tauri::Wry>; 18] = [
+        &region, &last, &fullscreen, &scroll, &text, &record, &line_a, &paste, &note, &back, &clear, &saved, &line_b, &auto, &pill, &line_c, &settings,
         &quit_item,
     ];
     let menu = Menu::with_items(app, &items)?;
@@ -81,6 +82,7 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
             (paste.clone(), "paste_queue"),
             (clear.clone(), "clear_queue"),
             (back.clone(), "bring_back"),
+            (note.clone(), "note"),
         ];
         show_shortcuts(app, &rows);
         let handle = app.clone();
@@ -123,6 +125,7 @@ fn show_shortcuts(app: &AppHandle, rows: &[(MenuItem<tauri::Wry>, &str)]) {
             "record" => &keys.record,
             "paste_queue" => &keys.paste_queue,
             "bring_back" => &keys.bring_back,
+            "note" => &keys.note,
             _ => &keys.clear_queue,
         };
         // Keys the menu cannot draw are left out.
@@ -145,9 +148,7 @@ fn show_count(app: &AppHandle) {
 
 /// Show the folder with saved shots in the Finder or the Explorer.
 fn open_saved(app: &AppHandle) -> anyhow::Result<()> {
-    let dir = crate::config::get(app).after_capture.save_dir;
-    let dir = crate::editor::export_dir(&dir, app.path().picture_dir().ok())
-        .ok_or_else(|| anyhow::anyhow!("no Pictures folder"))?;
+    let dir = crate::library::dir(app)?;
     std::fs::create_dir_all(&dir)?;
     std::process::Command::new(if cfg!(windows) { "explorer" } else { "open" }).arg(dir).spawn()?;
     Ok(())
@@ -201,6 +202,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         }),
         "clear" => hotkeys::run(app, Action::ClearQueue, || {}),
         "bring_back" => hotkeys::run(app, Action::BringBack, || {}),
+        "note" => hotkeys::run(app, Action::Note, || {}),
         "saved" => {
             if let Err(e) = open_saved(app) {
                 eprintln!("captus: saved shots not opened: {e:#}");
