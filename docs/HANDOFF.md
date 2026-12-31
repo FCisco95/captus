@@ -35,6 +35,7 @@ Hardening round on 2026-12-31 (five areas, each reviewed), all of it checked by 
 ## Confirmed by the owner on the Mac
 
 - The installed app: a mouse side button opens the capture, and the shot pastes into Claude Code in Orca.
+- The front mouse button pastes through "Paste, like Cmd+V" (2026-12-31).
 - Both permissions survived the first update signed with the same certificate.
 
 ## Tested live on the Mac, with synthetic input into a test window
@@ -75,6 +76,8 @@ Hardening round on 2026-12-31 (five areas, each reviewed), all of it checked by 
 
 1. For each new build on the Mac: `npm run install:mac`. It refuses while shots wait in the queue.
 2. Go through "Not checked on the Mac". Tests that send input take the keyboard, so run them only when the owner is away from the Mac. Dictation does not show up as key presses.
+
+3. Then, in this order: keep a note that is added while the shot is open in the editor; run this version on the Windows PC; a memory limit for the queue.
 
 ## Open questions
 
